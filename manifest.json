@@ -1,0 +1,42 @@
+{
+  "schemaVersion": 1,
+  "id": "signal-cli",
+  "name": "Signal",
+  "version": "1.0.0",
+  "author": "Anonymous",
+  "description": "Signal-CLI bridge: live unread badge, native notifications, and a quick-reply panel in the bar.",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "Signal",
+    "description": "Signal-CLI unread badge, native notifications, and a quick-reply panel.",
+    "category": "Communication",
+    "aliases": ["signal", "chat", "messenger", "messages"],
+    "allowMultiple": false,
+    "defaultSection": "right",
+    "defaults": {
+      "showUnreadBadge": true,
+      "showIcon": true
+    },
+    "schema": [
+      {
+        "key": "showUnreadBadge",
+        "type": "boolean",
+        "label": "Show unread badge",
+        "defaultValue": true,
+        "description": "Show an unread-count badge on the bar icon."
+      },
+      {
+        "key": "showIcon",
+        "type": "boolean",
+        "label": "Show the Signal icon",
+        "defaultValue": true,
+        "description": "Hide to show only the unread badge."
+      }
+    ]
+  }
+}
