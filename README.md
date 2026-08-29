@@ -166,6 +166,15 @@ Panel/Bar ──send/read──► outbox.jsonl / read.jsonl ──► bridge.py
 | `daemon/omarchy-signal` | CLI helper (install to `~/.local/bin/`) |
 | `daemon/systemd/` | Both user-service unit files |
 
+## Development Notes
+
+- QML under `~/.config/omarchy/plugins/` hot-reloads on save — **but**
+  `IpcHandler` registrations stick to the instance that first claimed the
+  target. New/renamed IPC functions only work after `omarchy restart shell`.
+- `IpcHandler` methods are engine-side IPC entry points and are **not
+  callable from QML JS** — internal callers must call plain functions on the
+  root object, which the handlers then delegate to.
+
 ## Uninstall
 
 ```bash

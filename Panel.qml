@@ -50,6 +50,9 @@ Panel {
 
     readonly property color fg: bar ? bar.foreground : Color.foreground
 
+    // Open/switch a conversation → land at its newest message.
+    onSelectedConvIdChanged: if (viewing) msgList.scrollToEndSoon()
+
     // Identity-based lookup into the (unfiltered) list: a new message bumps
     // a conversation up the timestamp sort; the chat must not swap contents.
     readonly property var selectedConversation: {
@@ -224,21 +227,24 @@ Panel {
 
     // ------------------------------------------------ IPC
 
+    // Mark every conversation as read. Plain root function: IpcHandler
+    // methods are engine-side IPC entry points and NOT callable from QML
+    // (live log: "Property 'clearAll' of object Quickshell.Io/IpcHandler
+    // is not a function"). Both callers below delegate to this one.
+    function clearAll() {
+        readProc.running = false
+        readProc.command = ["omarchy-signal", "read-all"]
+        readProc.running = true
+    }
+
     IpcHandler {
-        id: ipc
         target: "signal-cli"
 
         function open() { root.openFromHotkey() }
         function close() { root.close() }
         function toggle() { root.toggle() }
         function refresh() { root.loadState() }
-        function clearAll() {
-            readProc.running = false
-            readProc.command = [
-                "omarchy-signal", "read-all"
-            ]
-            readProc.running = true
-        }
+        function clearAll() { root.clearAll() }
     }
 
     // ------------------------------------------------ UI
@@ -417,8 +423,7 @@ Panel {
                         MouseArea {
                             anchors.fill: parent
                             cursorShape: Qt.PointingHandCursor
-                            // IpcHandler is a type, not this instance — call through the id.
-                            onClicked: ipc.clearAll()
+                            onClicked: root.clearAll()
                         }
                     }
                 }
@@ -590,11 +595,30 @@ Panel {
                             spacing: Style.space(2)
                             model: (root.selectedConversation && root.selectedConversation.history) || []
 
-                            // Newest messages are at the bottom — open there
-                            // and follow new arrivals when already near bottom.
-                            onVisibleChanged: if (visible) Qt.callLater(positionViewAtEnd)
+                            // Scroll-to-end must be deferred to the point where
+                            // delegates exist: positionViewAtEnd() (even via
+                            // callLater) runs against contentHeight == 0 before
+                            // population and silently misses. The pendingToEnd
+                            // flag lands the scroll on the contentHeight update
+                            // that population triggers.
+                            property bool pendingToEnd: false
+                            function scrollToEndSoon() {
+                                pendingToEnd = true
+                                Qt.callLater(function () {
+                                    msgList.positionViewAtEnd()
+                                })
+                            }
+
+                            onVisibleChanged: if (visible) scrollToEndSoon()
+                            onContentHeightChanged: if (pendingToEnd) {
+                                positionViewAtEnd()
+                                pendingToEnd = false
+                            }
                             onCountChanged: {
-                                if (visible && contentY >= contentHeight - height - Style.space(60))
+                                // Follow new arrivals only when already near
+                                // the bottom, so reading history isn't interrupted.
+                                if (visible && !pendingToEnd
+                                        && contentY >= contentHeight - height - Style.space(80))
                                     Qt.callLater(positionViewAtEnd)
                             }
 
