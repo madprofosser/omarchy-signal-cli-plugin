@@ -1,0 +1,198 @@
+#!/usr/bin/env python3
+"""omarchy-signal — CLI helper for the Omarchy Signal plugin.
+
+Subcommands:
+  send <id> <text>     Send a text message via the signal-cli daemon.
+                       <id> is a chat target: phone number, UUID, or
+                       "group:<base64 groupId>" (as found in state.json).
+  read <id>            Mark a conversation as read (appends to read.jsonl).
+  read-all             Mark every conversation as read.
+  status               Check whether the signal-cli daemon is reachable.
+  contacts             List all known contacts from the daemon (JSON).
+  groups               List all groups from the daemon (JSON).
+"""
+
+import json
+import os
+import sys
+import time
+import http.client
+
+HOST = "127.0.0.1"
+PORT = 8080
+SIGNAL_DIR = os.path.expanduser("~/.config/omarchy/signal")
+OUTBOX_FILE = os.path.join(SIGNAL_DIR, "outbox.jsonl")
+READ_FILE = os.path.join(SIGNAL_DIR, "read.jsonl")
+STATE_FILE = os.path.join(SIGNAL_DIR, "state.json")
+
+
+def rpc(method: str, params: dict) -> dict:
+    """Send a JSON-RPC request to the signal-cli daemon and return the result."""
+    payload = json.dumps({"jsonrpc": "2.0", "method": method, "params": params, "id": 1}).encode()
+    conn = http.client.HTTPConnection(HOST, PORT, timeout=30)
+    conn.request("POST", "/api/v1/rpc", body=payload, headers={"Content-Type": "application/json"})
+    resp = conn.getresponse()
+    body = resp.read().decode()
+    conn.close()
+    if resp.status >= 400:
+        print(f"HTTP {resp.status}: {body[:300]}", file=sys.stderr)
+        sys.exit(1)
+    data = json.loads(body)
+    if "error" in data:
+        print(f"JSON-RPC error: {data['error']}", file=sys.stderr)
+        sys.exit(1)
+    return data.get("result")
+
+
+def load_state() -> dict:
+    try:
+        with open(STATE_FILE, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def find_conversation(state: dict, chat_id: str) -> dict | None:
+    for c in state.get("conversations", []):
+        if c.get("id") == chat_id or c.get("number") == chat_id:
+            return c
+    return None
+
+
+def cmd_send(chat_id: str, text: str) -> None:
+    """Send via the daemon (group or DM), record in outbox, update state.json."""
+    state = load_state()
+    is_group = chat_id.startswith("group:")
+    conv = find_conversation(state, chat_id) or {}
+
+    if is_group:
+        params = {"groupId": chat_id[6:], "message": text, "notifySelf": True}
+    else:
+        # prefer UUID (sourceNumber-less setups still deliver), fall back to number
+        target = conv.get("uuid") or chat_id
+        params = {"recipient": [target], "message": text, "notifySelf": True}
+
+    result = rpc("send", params)
+    ts = result.get("timestamp") if isinstance(result, dict) else int(time.time() * 1000)
+
+    kind = "group" if is_group else "dm"
+    title = str(conv.get("title") or conv.get("name") or "")
+
+    # Append to outbox for bridge pickup (bridge dedups against the sync echo via ts).
+    os.makedirs(SIGNAL_DIR, exist_ok=True)
+    entry = {"id": chat_id, "kind": kind, "title": title, "text": text, "ts": ts}
+    with open(OUTBOX_FILE, "a", encoding="utf-8") as f:
+        f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+
+    # Also update state.json immediately for snappy UI feedback.
+    try:
+        if not state.get("conversations") and state == {}:
+            state = {"ok": True, "updated": int(time.time()), "own_number": "", "conversations": []}
+        convs = {c.get("id") or c.get("number"): c for c in state.get("conversations", [])}
+        conv = convs.get(chat_id)
+        if conv is None:
+            conv = {
+                "id": chat_id, "kind": kind, "title": title or chat_id,
+                "preview": "", "timestamp": 0, "unread": 0, "direction": "out",
+                "history": [],
+            }
+            if is_group:
+                conv["groupId"] = chat_id[6:]
+            else:
+                conv["number"] = chat_id
+            convs[chat_id] = conv
+        conv["preview"] = text[:300]
+        conv["timestamp"] = ts
+        conv["direction"] = "out"
+        conv.setdefault("history", []).append({"ts": ts, "text": text, "out": True})
+        del conv["history"][:-50]
+        state["conversations"] = sorted(convs.values(), key=lambda c: c.get("timestamp") or 0, reverse=True)[:50]
+        state["updated"] = int(time.time())
+
+        tmp = STATE_FILE + ".cli-tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(state, f, ensure_ascii=False)
+            f.write("\n")
+        os.replace(tmp, STATE_FILE)
+    except Exception:
+        pass  # non-fatal; bridge reconciles from the outbox on its next tick
+
+    print("sent")
+
+
+def cmd_read(chat_id: str) -> None:
+    """Append a read marker so the bridge can zero the unread counter."""
+    os.makedirs(SIGNAL_DIR, exist_ok=True)
+    with open(READ_FILE, "a", encoding="utf-8") as f:
+        f.write(json.dumps({"id": chat_id}) + "\n")
+    print("ok")
+
+
+def cmd_read_all() -> None:
+    """Mark all conversations as read (writes a special all-read marker)."""
+    os.makedirs(SIGNAL_DIR, exist_ok=True)
+    with open(READ_FILE, "a", encoding="utf-8") as f:
+        f.write(json.dumps({"id": "*", "all": True}) + "\n")
+    print("ok")
+
+
+def cmd_status() -> None:
+    try:
+        resp = http_get_check()
+        if resp.status == 200:
+            print("ok")
+        else:
+            print(f"error: HTTP {resp.status}", file=sys.stderr)
+            sys.exit(1)
+    except Exception as e:
+        print(f"down: {e}", file=sys.stderr)
+        sys.exit(1)
+
+
+def http_get_check() -> http.client.HTTPResponse:
+    conn = http.client.HTTPConnection(HOST, PORT, timeout=5)
+    conn.request("GET", "/api/v1/check")
+    return conn.getresponse()
+
+
+def cmd_contacts() -> None:
+    result = rpc("listContacts", {"allRecipients": True})
+    print(json.dumps(result, indent=2, ensure_ascii=False))
+
+
+def cmd_groups() -> None:
+    result = rpc("listGroups", {})
+    print(json.dumps(result, indent=2, ensure_ascii=False))
+
+
+def main() -> None:
+    if len(sys.argv) < 2:
+        print(__doc__)
+        sys.exit(0)
+
+    cmd = sys.argv[1]
+    if cmd == "send":
+        if len(sys.argv) < 4:
+            print("Usage: omarchy-signal send <id> <text>", file=sys.stderr)
+            sys.exit(1)
+        cmd_send(sys.argv[2], " ".join(sys.argv[3:]))
+    elif cmd == "read":
+        if len(sys.argv) < 3:
+            print("Usage: omarchy-signal read <id>", file=sys.stderr)
+            sys.exit(1)
+        cmd_read(sys.argv[2])
+    elif cmd == "read-all":
+        cmd_read_all()
+    elif cmd == "status":
+        cmd_status()
+    elif cmd == "contacts":
+        cmd_contacts()
+    elif cmd == "groups":
+        cmd_groups()
+    else:
+        print(f"Unknown command: {cmd}", file=sys.stderr)
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

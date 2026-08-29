@@ -2,14 +2,17 @@
 
 Signal-CLI integration for the Omarchy bar. Send and receive Signal messages natively from your bar — no web client, no Electron bloat.
 
+> **Status: 0.9.0.** Feature-complete for daily use, but not declared 1.0 until
+> it has survived a full week of real traffic without a hiccup.
+
 ## Features
 
-- **Instant messaging** via [signal-cli](https://github.com/timvisee/signal-cli) (CLI + HTTP API)
-- **Bar icon** with unread badge (live count, updates every 2 s)
-- **Conversation panel** (click the bar icon) with:
+- **Instant messaging** via [signal-cli](https://github.com/AsamK/signal-cli) (JSON-RPC daemon)
+- **Bar icon** with unread badge — live updates via inotify (`FileView.watchChanges`), plus a 30 s safety poll for systems without working file watches
+- **Conversation panel** (left-click the bar icon) with:
   - Conversation list with contact names, previews, timestamps, unread counts
-  - Keyboard navigation (↑/↓ arrows, Enter to open, Esc to close/back)
-  - **Quick-reply composer** — type directly into the panel, no switch-to-terminal needed
+  - Keyboard navigation (↑/↓ arrows, Enter to open, Esc back to list / close, Backspace shortens the filter)
+  - **Quick-reply composer** — type directly into the panel, no switch-to-terminal needed. Failed sends keep your text.
   - Search / filter conversations by name or message content
   - Mark single conversation or all as read
 - **Native notifications** via `omarchy-notification-send` (click to open panel)
@@ -17,47 +20,53 @@ Signal-CLI integration for the Omarchy bar. Send and receive Signal messages nat
 
 ## Requirements
 
-- [signal-cli](https://github.com/timvisee/signal-cli) installed (`sudo apt install signal-cli` or build from source)
+- [signal-cli](https://github.com/AsamK/signal-cli) ≥ 0.13 (JSON-RPC `daemon --http` support)
 - Omarchy shell running
+- Python 3 for the bridge (ships with the system)
 
 ## Setup
 
 ### 1. Install signal-cli
 
 ```bash
-# AUR (recommended)
+# Arch / Omarchy (official repo)
 sudo pacman -S signal-cli
 
-# Or build from source
-git clone https://github.com/signalapp/Signal-CLI.git
+# Or build from source (Java 25+ required)
+git clone https://github.com/AsamK/signal-cli.git
 cd Signal-CLI && ./gradlew build
-sudo cp build/install/signal-cli/bin/signal-cli /usr/local/bin/
 ```
 
 ### 2. Register your account
 
+One-time, needs SMS verification. Replace `<NUMBER>` with your number in
+international format (e.g. `+49XXXXXXXXXX`):
+
 ```bash
-# One-time setup (needs SMS verification)
-signal-cli -a +15550000005 register --api-model
+signal-cli -a <NUMBER> register          # requests the SMS code
+signal-cli -a <NUMBER> verify 123456     # the code you received
 ```
 
-> The `--api-model` flag enables the HTTP API on `127.0.0.1:8080`.
+> Tip: if the SMS never arrives, wait 60 s and retry with `register --voice`.
+> See the [registration docs](https://github.com/AsamK/signal-cli/wiki) for captcha handling.
 
-### 3. Start the daemon
+### 3. Start the signal-cli daemon
 
-Create `~/.config/systemd/user/signal-cli.service`:
+Create `~/.config/systemd/user/signal-cli.service` (also provided in
+[`daemon/systemd/`](daemon/systemd/)):
 
 ```ini
 [Unit]
-Description=Signal CLI (HTTP API mode)
+Description=Signal-CLI daemon (JSON-RPC over HTTP on 127.0.0.1:8080)
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/signal-cli -a +49XXXXXXXXXX -d /home/anonymous/.local/share/signal-cli -a +49XXXXXXXXXX --http-api-port 8080
+ExecStart=/usr/bin/signal-cli -a <NUMBER> daemon --http 127.0.0.1:8080 --no-receive-stdout
 Restart=on-failure
 RestartSec=5
+TimeoutStopSec=15
 
 [Install]
 WantedBy=default.target
@@ -69,27 +78,26 @@ systemctl --user enable --now signal-cli.service
 
 ### 4. Start the bridge
 
+The bridge consumes the daemon's JSON-RPC receive events, maintains
+`~/.config/omarchy/signal/state.json` atomically (tmp + rename), sends
+desktop notifications, and processes the `send`/`read` queues.
+
+Install the files from this repo's [`daemon/`](daemon/) directory:
+
 ```bash
-# Start the SSE→state bridge daemon
-systemctl --user enable --now signal-bridge.service
+mkdir -p ~/.config/omarchy/signal
+cp daemon/bridge.py ~/.config/omarchy/signal/
+cp daemon/omarchy-signal ~/.local/bin/
+chmod +x ~/.local/bin/omarchy-signal
+cp daemon/systemd/signal-bridge.service ~/.config/systemd/user/
 ```
 
-The bridge service is at `~/.config/systemd/user/signal-bridge.service`:
+Then edit `~/.config/systemd/user/signal-bridge.service` and set your real
+number in the `Environment=SIGNAL_OWN_NUMBER=` line (the bridge needs it to
+classify outgoing messages).
 
-```ini
-[Unit]
-Description=Signal → Omarchy bridge (SSE → state.json)
-After=signal-cli.service
-Wants=signal-cli.service
-
-[Service]
-Type=simple
-ExecStart=/usr/bin/python3 %h/.config/omarchy/signal/bridge.py
-Restart=on-failure
-RestartSec=3
-
-[Install]
-WantedBy=default.target
+```bash
+systemctl --user enable --now signal-bridge.service
 ```
 
 ### 5. Reload the shell
@@ -100,10 +108,10 @@ omarchy shell reload   # or: omarchy plugin enable signal-cli
 
 ### 6. Use it
 
-- **Click the 💬 icon** in the bar → conversation panel opens
+- **Left-click the 💬 icon** in the bar → conversation panel opens
 - **↑/↓ + Enter** → select a conversation
 - **Type** → quick-reply in the composer
-- **Esc** → back to list / close panel
+- **Esc** → back to list, Esc again → close panel
 - **Middle-click** the bar icon → mark all read
 
 ## CLI Usage
@@ -111,42 +119,57 @@ omarchy shell reload   # or: omarchy plugin enable signal-cli
 The `omarchy-signal` helper (in `~/.local/bin/`):
 
 ```bash
-omarchy-signal list                    # list recent conversations (JSON)
-omarchy-signal read +15550000005     # mark conversation as read
-omarchy-signal read-all                # mark all as read
-omarchy-signal send +15550000005 "msg"  # send a message
-omarchy-signal status                  # check daemon + account status
+omarchy-signal list                     # list recent conversations (JSON)
+omarchy-signal read <id>                # mark conversation as read
+omarchy-signal read-all                 # mark all as read
+omarchy-signal send <id> "msg"          # send a message
+omarchy-signal status                   # check daemon + account status
+omarchy-signal contacts / groups        # daemon contact/group lists (JSON)
 ```
+
+`<id>` is a chat target: phone number, UUID, or `group:<base64 groupId>`
+(as found in `state.json`).
 
 ## Data Flow
 
 ```
-signal-cli daemon (port 8080, SSE)
+signal-cli daemon (127.0.0.1:8080, JSON-RPC)
         │
         ▼
 bridge.py  ──────►  ~/.config/omarchy/signal/state.json
         │                       │
-        │ (notifications)      │ (FileView poll, 2s)
+        │ (notifications)      │ (FileView watchChanges + 30 s poll)
         ▼                       ▼
 omarchy-notification-send   BarWidget.qml (badge)
-                              Panel.qml (list + chat)
+                            Panel.qml (list + chat)
+Panel/Bar ──send/read──► outbox.jsonl / read.jsonl ──► bridge.py ──► daemon
 ```
+
+## Privacy Notes
+
+- The message text passed to `omarchy-signal send` travels as a process
+  argument and is briefly visible to other processes of the **same user**
+  via `ps`. On a single-seat desktop this is a non-issue; on shared systems,
+  don't run this.
+- Keep your real number out of this repo. The `Environment=SIGNAL_OWN_NUMBER=`
+  line in the bridge unit is the only place it belongs.
 
 ## Files
 
 | File | Purpose |
 |---|---|
-| `BarWidget.qml` | Bar icon + unread badge, click opens panel |
+| `BarWidget.qml` | Bar icon + unread badge, left-click opens panel, middle-click marks all read |
 | `Panel.qml` | Conversation list + chat view + composer |
-| `Model.js` | Pure JS helpers (timeAgo, initials, displayName) |
+| `Model.js` | Pure JS helpers (timeAgo, initials, displayName, unreadTotal) — unit-testable without Qt |
 | `manifest.json` | Plugin metadata + settings schema |
-| `bridge.py` | SSE → state.json daemon (separate service) |
-| `omarchy-signal` | CLI helper (`~/.local/bin/`) |
+| `daemon/bridge.py` | JSON-RPC → state.json daemon (install to `~/.config/omarchy/signal/`) |
+| `daemon/omarchy-signal` | CLI helper (install to `~/.local/bin/`) |
+| `daemon/systemd/` | Both user-service unit files |
 
 ## Uninstall
 
 ```bash
 omarchy plugin disable signal-cli
-systemctl --user disable --now signal-bridge.service
-rm -rf ~/.config/omarchy/plugins/signal-cli
+systemctl --user disable --now signal-bridge.service signal-cli.service
+rm -rf ~/.config/omarchy/plugins/signal-cli ~/.config/omarchy/signal
 ```

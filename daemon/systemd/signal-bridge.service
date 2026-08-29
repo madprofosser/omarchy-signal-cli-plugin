@@ -1,0 +1,17 @@
+[Unit]
+Description=Signal → Omarchy bridge (receive events → state.json + notifications)
+After=signal-cli.service network-online.target
+Wants=signal-cli.service
+
+[Service]
+Type=simple
+# Pflicht: eigene Nummer eintragen — der Bridge-Deamon klassifiziert damit
+# ausgehende Nachrichten. Ohne diese Variable laufen eigene Meldungen als
+# eingehend auf (der Bridge-Code warnt dann im Log).
+Environment="SIGNAL_OWN_NUMBER=+49XXXXXXXXXX"
+ExecStart=/usr/bin/python3 %h/.config/omarchy/signal/bridge.py
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=default.target

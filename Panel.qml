@@ -26,39 +26,38 @@ Panel {
     // --- conversation state ---
     property var conversations: []
     property int selectedIndex: 0
+    // Identity of the open conversation. Indexes drift when the bridge
+    // re-sorts after an incoming message; ids don't.
+    property string selectedConvId: ""
     property bool viewing: false
     property string filterText: ""
+    property string lastRawState: ""
 
     // --- send state ---
     property bool sending: false
     property string sendError: ""
     property string composerText: ""
+    property string pendingSendText: ""
+
+    // Bridge state snapshot (plain property — stateFile.text() is a method
+    // call and has no property dependencies, so a binding on it never re-evaluates).
+    property var stateData: null
 
     // --- computed ---
     readonly property string fontFam: bar ? bar.fontFamily : "sans-serif"
 
-    readonly property int unreadTotal: {
-        var total = 0
-        for (var i = 0; i < conversations.length; i++)
-            total += conversations[i].unread || 0
-        return total
-    }
-
-    readonly property var stateData: {
-        var d = null
-        try {
-            var raw = stateFile ? stateFile.text() : ""
-            if (raw) d = JSON.parse(raw)
-        } catch (e) { }
-        return d
-    }
+    readonly property int unreadTotal: Model.unreadTotal(conversations)
 
     readonly property color fg: bar ? bar.foreground : Color.foreground
 
+    // Identity-based lookup into the (unfiltered) list: a new message bumps
+    // a conversation up the timestamp sort; the chat must not swap contents.
     readonly property var selectedConversation: {
-        var convs = root.filteredConversations
-        if (selectedIndex >= 0 && selectedIndex < convs.length)
-            return convs[selectedIndex]
+        if (selectedConvId === "") return null
+        var convs = root.conversations
+        for (var i = 0; i < convs.length; i++)
+            if (root.convId(convs[i]) === selectedConvId)
+                return convs[i]
         return null
     }
 
@@ -81,12 +80,14 @@ Panel {
 
     function open() {
         openedFromHotkey = false
+        root.viewing = false
         root.controller.show()
         stateFile.reload()
     }
 
     function openFromHotkey() {
         openedFromHotkey = true
+        root.viewing = false
         root.controller.show()
         stateFile.reload()
     }
@@ -118,6 +119,7 @@ Panel {
         var convs = root.filteredConversations
         if (index < 0 || index >= convs.length) return
         root.selectedIndex = index
+        root.selectedConvId = root.convId(convs[index])
         root.viewing = true
         root.filterText = ""
         // mark read via bridge
@@ -128,12 +130,24 @@ Panel {
         readProc.running = true
     }
 
+    // Esc semantics: chat → list → closed. Not a one-way street.
+    function goBack() {
+        if (root.viewing) {
+            root.viewing = false
+            root.selectedConvId = ""
+            keyCatcher.forceActiveFocus()
+        } else {
+            root.close()
+        }
+    }
+
     function sendMessage() {
         var conv = root.selectedConversation
         var text = root.composerText.trim()
-        if (!conv || !text) return
-        root.composerText = ""
-        if (composerField) composerField.text = ""
+        if (!conv || !text || root.sending) return
+        // Keep the composer text until the send actually succeeded —
+        // a failed message should not cost the user their typing.
+        root.pendingSendText = text
         root.sending = true
         root.sendError = ""
         sendProc.running = false
@@ -158,8 +172,12 @@ Panel {
     function loadState() {
         try {
             var raw = stateFile.text()
-            if (!raw) return
+            // Skip no-op reloads: reassigning the array on every poll would
+            // rebuild the whole ListView for byte-identical data.
+            if (!raw || raw === root.lastRawState) return
+            root.lastRawState = raw
             var d = JSON.parse(raw)
+            root.stateData = d
             if (d && Array.isArray(d.conversations)) {
                 root.conversations = d.conversations
             }
@@ -189,6 +207,11 @@ Panel {
         onExited: function(code) {
             root.sending = false
             if (code === 0) {
+                // Success: clear the composer unless the user already
+                // started typing the next message.
+                if (root.composerText.trim() === root.pendingSendText)
+                    root.composerText = ""
+                root.pendingSendText = ""
                 root.loadState()
             } else {
                 root.sendError = "Send failed (exit " + code + ")"
@@ -196,9 +219,13 @@ Panel {
         }
     }
 
+    // Auto-dismiss the send error after 4 s.
+    onSendErrorChanged: if (root.sendError !== "") sendErrorTimer.restart()
+
     // ------------------------------------------------ IPC
 
     IpcHandler {
+        id: ipc
         target: "signal-cli"
 
         function open() { root.openFromHotkey() }
@@ -236,10 +263,11 @@ Panel {
 
             onMoveRequested: function (dx, dy) {
                 if (root.viewing) {
-                    // scroll messages
+                    // scroll messages (clamp to the scrollable range, not
+                    // contentHeight — that would overscroll into the void)
                     if (dy > 0) msgList.contentY = Math.min(
                         msgList.contentY + Style.space(48),
-                        msgList.contentHeight)
+                        Math.max(0, msgList.contentHeight - msgList.height))
                     else if (dy < 0) msgList.contentY = Math.max(
                         0, msgList.contentY - Style.space(48))
                     return
@@ -261,7 +289,14 @@ Panel {
                 else root.selectConversation(root.selectedIndex)
             }
 
-            onCloseRequested: root.close()
+            onCloseRequested: root.goBack()
+
+            // Backspace must be able to shorten the filter — otherwise the
+            // "full keyboard operability" claim is a lie.
+            onDeleteRequested: {
+                if (!root.viewing && root.filterText.length > 0)
+                    root.filterText = root.filterText.slice(0, -1)
+            }
 
             onTabRequested: function (direction) {
                 if (root.viewing && direction > 0)
@@ -271,9 +306,11 @@ Panel {
             }
 
             onTextKey: function (ch) {
+                // Write through the model properties — the text fields mirror
+                // them via bindings; poking .text directly would break them.
                 if (root.viewing) {
                     composerField.forceActiveFocus()
-                    composerField.text += ch
+                    root.composerText += ch
                 } else {
                     root.filterText += ch
                 }
@@ -349,10 +386,13 @@ Panel {
                             font.family: root.fontFam
                             font.pixelSize: Style.font.bodySmall
                             background: null
+                            // Model is source of truth; the field mirrors it.
+                            // Typing via onTextKey (list focused) stays visible.
+                            text: root.filterText
                             onTextChanged: root.filterText = text
                             Keys.onPressed: function (ev) {
                                 if (ev.key === Qt.Key_Escape) {
-                                    clear()
+                                    root.filterText = ""
                                     keyCatcher.forceActiveFocus()
                                     ev.accepted = true
                                 }
@@ -377,7 +417,8 @@ Panel {
                         MouseArea {
                             anchors.fill: parent
                             cursorShape: Qt.PointingHandCursor
-                            onClicked: IpcHandler.clearAll()
+                            // IpcHandler is a type, not this instance — call through the id.
+                            onClicked: ipc.clearAll()
                         }
                     }
                 }
@@ -547,7 +588,15 @@ Panel {
                             clip: true
                             topMargin: Style.space(4)
                             spacing: Style.space(2)
-                            model: root.selectedConversation ? root.selectedConversation.history : []
+                            model: (root.selectedConversation && root.selectedConversation.history) || []
+
+                            // Newest messages are at the bottom — open there
+                            // and follow new arrivals when already near bottom.
+                            onVisibleChanged: if (visible) Qt.callLater(positionViewAtEnd)
+                            onCountChanged: {
+                                if (visible && contentY >= contentHeight - height - Style.space(60))
+                                    Qt.callLater(positionViewAtEnd)
+                            }
 
                             delegate: Item {
                                 id: msgRow
@@ -611,7 +660,12 @@ Panel {
                             }
                         }
 
-                        // send status
+                        // send status (cleared by sendErrorTimer via root)
+                        Timer {
+                            id: sendErrorTimer
+                            interval: 4000
+                            onTriggered: root.sendError = ""
+                        }
                         Text {
                             visible: root.sendError !== ""
                             Layout.fillWidth: true
@@ -620,10 +674,6 @@ Panel {
                             color: Color.urgent
                             font.family: root.fontFam
                             font.pixelSize: Style.font.caption
-                            Timer {
-                                interval: 4000
-                                onTriggered: root.sendError = ""
-                            }
                         }
 
                         // composer
@@ -646,8 +696,19 @@ Panel {
                                     radius: Style.cornerRadius
                                     color: Util.alpha(root.fg, 0.06)
                                 }
+                                // Model is source of truth; clearing
+                                // root.composerText clears the field.
+                                text: root.composerText
                                 onTextChanged: root.composerText = text
                                 onAccepted: root.sendMessage()
+                                Keys.onPressed: function (ev) {
+                                    // keyCatcher is blocked while this field
+                                    // has focus — handle Esc here.
+                                    if (ev.key === Qt.Key_Escape) {
+                                        root.goBack()
+                                        ev.accepted = true
+                                    }
+                                }
                             }
                             Text {
                                 text: root.sending ? "…" : "Send"

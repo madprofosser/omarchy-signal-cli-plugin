@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "signal-cli",
   "name": "Signal",
-  "version": "1.0.0",
+  "version": "0.9.0",
   "author": "Anonymous",
   "description": "Signal-CLI bridge: live unread badge, native notifications, and a quick-reply panel in the bar.",
   "kinds": [

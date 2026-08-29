@@ -7,7 +7,7 @@ function timeAgo(tsMs) {
   const now = Date.now();
   const diff = Math.max(0, now - tsMs);
   const s = Math.floor(diff / 1000);
-  if (s < 45) return "now";
+  if (s < 60) return "now"; // 45 s threshold used to render as "0m"
   if (s < 3600) return Math.floor(s / 60) + "m";
   if (s < 86400) return Math.floor(s / 3600) + "h";
   const days = Math.floor(s / 86400);
@@ -24,9 +24,10 @@ function initials(name) {
   if (!name) return "?";
   const s = String(name).trim();
   if (s.length === 0) return "?";
-  const digits = s.replace(/[^0-9]/g, "");
-  const letters = s.replace(/[^0-9+()\- ]/g, "");
-  if (letters.length === 0 && digits.length >= 2) return digits.slice(-2);
+  if (!/[a-zA-Z]/.test(s)) {           // no letter at all → phone number
+    const d = s.replace(/\D/g, "");    // last two digits, not "+6"-style garbage
+    if (d.length >= 2) return d.slice(-2);
+  }
   const parts = s.split(/\s+/).filter(p => p.length > 0);
   if (parts.length === 0) return "?";
   if (parts.length === 1) return s.slice(0, 2).toUpperCase();
@@ -42,12 +43,19 @@ function displayName(conv) {
   return String(conv.number || conv.id || "");
 }
 
-// One-line summary for the bar tooltip.
-function unreadSummary(conversations) {
+// Sum unread counts over a conversation list. Single implementation —
+// BarWidget and Panel both call this instead of hand-rolling the loop.
+function unreadTotal(conversations) {
+  if (!Array.isArray(conversations)) return 0;
   let total = 0;
-  if (!Array.isArray(conversations)) return "Signal";
   for (let i = 0; i < conversations.length; i++)
     total += (conversations[i] && conversations[i].unread) || 0;
+  return total;
+}
+
+// One-line summary for the bar tooltip.
+function unreadSummary(conversations) {
+  const total = unreadTotal(conversations);
   if (total === 0) return "Signal";
   return "Signal — " + total + " unread";
 }
@@ -68,7 +76,8 @@ function previewOf(conv, max = 60) {
 function avatarColor(seed) {
   const palette = ["#676CD2", "#E75A7C", "#2F9E8F", "#E0A458", "#8E6FC0", "#4F9EEB", "#C45656", "#5FA97A"];
   if (!seed) return palette[0];
+  const str = String(seed); // defensive: ids may one day arrive as numbers
   let h = 0;
-  for (let i = 0; i < seed.length; i++) h = (h * 31 + seed.charCodeAt(i)) >>> 0;
+  for (let i = 0; i < str.length; i++) h = (h * 31 + str.charCodeAt(i)) >>> 0;
   return palette[h % palette.length];
 }

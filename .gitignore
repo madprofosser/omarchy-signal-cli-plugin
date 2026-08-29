@@ -1,3 +1,4 @@
 .serena/
 *.qmlc
 *.jsc
+__pycache__/

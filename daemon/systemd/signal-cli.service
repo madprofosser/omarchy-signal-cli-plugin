@@ -1,0 +1,16 @@
+[Unit]
+Description=Signal-CLI daemon (JSON-RPC over HTTP on 127.0.0.1:8080)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Ersetze +49XXXXXXXXXX durch deine Nummer im internationalen Format.
+ExecStart=/usr/bin/signal-cli -a +49XXXXXXXXXX daemon --http 127.0.0.1:8080 --no-receive-stdout
+Restart=on-failure
+RestartSec=5
+# signal-cli ist eine lange Java-VM; sauberes Herunterfahren über SIGTERM
+TimeoutStopSec=15
+
+[Install]
+WantedBy=default.target

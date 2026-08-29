@@ -3,6 +3,7 @@ import Quickshell
 import Quickshell.Io
 import qs.Commons
 import qs.Ui
+import "Model.js" as Model
 
 BarWidget {
   id: root
@@ -25,11 +26,7 @@ BarWidget {
       try {
         var d = JSON.parse(text())
         root.connected = d.ok === true
-        var total = 0
-        var convs = d.conversations || []
-        for (var i = 0; i < convs.length; i++)
-          total += (convs[i] && convs[i].unread) || 0
-        root.unreadCount = total
+        root.unreadCount = Model.unreadTotal(d.conversations)
       } catch (e) {
         root.connected = false
         root.unreadCount = 0
@@ -37,11 +34,18 @@ BarWidget {
     }
   }
 
+  // Slow safety net only — the primary path is watchChanges (inotify).
+  // A 2 s full re-parse while the panel is closed was pure idle burn.
   Timer {
-    interval: 2000
+    interval: 30000
     repeat: true
     running: true
     onTriggered: stateFile.reload()
+  }
+
+  // Middle-click: mark everything read via the bridge CLI.
+  Process {
+    id: readAllProc
   }
 
   // ---- shape contract for Bar.findPanelWidget / summonBarWidget ----
@@ -92,7 +96,8 @@ BarWidget {
     id: button
     anchors.fill: parent
     bar: root.bar
-    text: root.glyph
+    // showIcon=false → blank glyph, badge (if any) stays visible.
+    text: root.setting("showIcon", true) ? root.glyph : ""
     tooltipText: root.connected
       ? "Signal" + (root.unreadCount > 0 ? " (" + root.unreadCount + " unread)" : "")
       : "Signal (offline)"
@@ -121,10 +126,13 @@ BarWidget {
 
     onPressed: function (b) {
       if (b === Qt.MiddleButton) {
-        // reserved for mark-all-read (bridge CLI)
-      } else {
+        readAllProc.running = false
+        readAllProc.command = ["omarchy-signal", "read-all"]
+        readAllProc.running = true
+      } else if (b === Qt.LeftButton) {
         root.togglePanel()
       }
+      // Right button: deliberately inert (was opening the panel).
     }
   }
 
