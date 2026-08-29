@@ -128,12 +128,6 @@ Panel {
         readProc.running = true
     }
 
-    function backToList() {
-        root.viewing = false
-        root.composerText = ""
-        if (composerField) composerField.text = ""
-    }
-
     function sendMessage() {
         var conv = root.selectedConversation
         var text = root.composerText.trim()
@@ -230,7 +224,7 @@ Panel {
         open: root.opened
         centerOnBar: true
         focusTarget: keyCatcher
-        contentWidth: panel.fittedContentWidth(Style.space(460))
+        contentWidth: panel.fittedContentWidth(Style.space(780))
         contentHeight: panel.fittedContentHeight(
             root.viewing ? Style.space(470) : contentCol.implicitHeight,
             Style.space(560))
@@ -267,10 +261,7 @@ Panel {
                 else root.selectConversation(root.selectedIndex)
             }
 
-            onCloseRequested: {
-                if (root.viewing) root.backToList()
-                else root.close()
-            }
+            onCloseRequested: root.close()
 
             onTabRequested: function (direction) {
                 if (root.viewing && direction > 0)
@@ -332,7 +323,7 @@ Panel {
                     }
                 }
 
-                // ===== search / back row =====
+                // ===== search / filter row =====
                 RowLayout {
                     anchors.left: parent.left
                     anchors.leftMargin: Style.space(12)
@@ -340,9 +331,7 @@ Panel {
                     anchors.rightMargin: Style.space(12)
                     spacing: Style.space(6)
 
-                    // search field (list mode)
                     Item {
-                        visible: !root.viewing
                         Layout.fillWidth: true
                         height: Style.space(32)
 
@@ -371,31 +360,8 @@ Panel {
                         }
                     }
 
-                    // back button (chat mode)
                     Item {
-                        visible: root.viewing
-                        width: backBtnText.implicitWidth + Style.space(12)
-                        height: Style.space(32)
-
-                        Text {
-                            id: backBtnText
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: "← Back"
-                            color: root.fg
-                            opacity: 0.8
-                            font.family: root.fontFam
-                            font.pixelSize: Style.font.bodySmall
-                        }
-                        MouseArea {
-                            anchors.fill: parent
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: root.backToList()
-                        }
-                    }
-
-                    // mark-all-read (list mode only)
-                    Item {
-                        visible: !root.viewing && root.unreadTotal > 0
+                        visible: root.unreadTotal > 0
                         width: clearAllText.implicitWidth + Style.space(12)
                         height: Style.space(32)
 
@@ -416,261 +382,287 @@ Panel {
                     }
                 }
 
-                // ===== conversation list =====
-                ListView {
-                    id: convList
-                    visible: !root.viewing
-                    width: parent.width
-                    height: Math.min(Style.space(340), panel.height - Style.space(120))
-                    topMargin: Style.space(4)
-                    clip: true
-                    spacing: Style.space(2)
-                    model: root.filteredConversations
+                // ===== body: conversation list (left) + chat (right) =====
+                RowLayout {
+                    id: bodyRow
+                    anchors.left: parent.left
+                    anchors.leftMargin: Style.space(12)
+                    anchors.right: parent.right
+                    anchors.rightMargin: Style.space(12)
+                    // explicit height: a ListView's fillHeight is invisible to
+                    // Column.implicitHeight and would collapse the panes to zero.
+                    height: root.viewing
+                            ? Style.space(380)
+                            : Math.min(Style.space(340),
+                                       convList.contentHeight + Style.space(8))
+                    spacing: Style.space(12)
 
-                    highlight: Rectangle {
-                        radius: Style.cornerRadius
-                        color: Style.hoverFillFor(root.fg, Color.accent)
-                    }
-
-                    delegate: Item {
-                        width: convList.width
-                        height: Style.space(52)
-                        required property int index
-                        required property var modelData
-
-                        Rectangle {
-                            anchors.fill: parent
-                            anchors.margins: Style.space(2)
-                            visible: index === root.selectedIndex
-                            color: Style.hoverFillFor(root.fg, Color.accent)
-                            radius: Style.cornerRadius
-                        }
-
-                        MouseArea {
-                            anchors.fill: parent
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: root.selectConversation(index)
-                        }
-
-                        RowLayout {
-                            anchors.fill: parent
-                            anchors.leftMargin: Style.space(12)
-                            anchors.rightMargin: Style.space(12)
-                            spacing: Style.space(10)
-
-                            // avatar circle
-                            Rectangle {
-                                Layout.preferredWidth: Style.space(34)
-                                Layout.preferredHeight: Style.space(34)
-                                radius: Style.space(17)
-                                    color: Model.avatarColor(modelData.title || modelData.name || modelData.id || modelData.number)
-
-                                Text {
-                                    anchors.centerIn: parent
-                                    text: Model.initials(Model.displayName(modelData))
-                                    color: "white"
-                                    font.family: root.fontFam
-                                    font.pixelSize: Style.font.bodySmall
-                                    font.bold: true
-                                }
-                            }
-
-                            Column {
-                                Layout.fillWidth: true
-                                spacing: Style.space(2)
-
-                                Text {
-                                    text: Model.displayName(modelData)
-                                    color: root.fg
-                                    font.family: root.fontFam
-                                    font.pixelSize: Style.font.body
-                                    font.bold: (modelData.unread || 0) > 0
-                                    elide: Text.ElideRight
-                                    width: parent.width
-                                }
-                                Text {
-                                    text: Model.previewOf(modelData)
-                                    color: root.fg
-                                    opacity: 0.55
-                                    font.family: root.fontFam
-                                    font.pixelSize: Style.font.caption
-                                    elide: Text.ElideRight
-                                    width: parent.width
-                                }
-                            }
-
-                            Text {
-                                Layout.alignment: Qt.AlignTop
-                                text: Model.timeAgo(modelData.timestamp)
-                                color: root.fg
-                                opacity: (modelData.unread || 0) > 0 ? 0.9 : 0.45
-                                font.family: root.fontFam
-                                font.pixelSize: Style.font.caption
-                                font.bold: (modelData.unread || 0) > 0
-                            }
-                        }
-                    }
-                }
-
-                // ===== empty state =====
-                Column {
-                    visible: !root.viewing && root.conversations.length === 0
-                    width: parent.width
-                    spacing: Style.space(8)
-
-                    Text {
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        text: "No conversations yet"
-                        color: root.fg
-                        opacity: 0.5
-                        font.family: root.fontFam
-                        font.pixelSize: Style.font.body
-                    }
-                    Text {
-                        visible: !root.stateData || !root.stateData.ok
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        text: "Bridge not connected — check signal-cli daemon"
-                        color: Color.urgent
-                        font.family: root.fontFam
-                        font.pixelSize: Style.font.caption
-                    }
-                }
-
-                // ===== chat view =====
-                ColumnLayout {
-                    visible: root.viewing
-                    width: parent.width
-                    // explicit height (same pattern as convList): a ListView's
-                    // fillHeight is invisible to Column.implicitHeight and would
-                    // collapse the message area to zero otherwise.
-                    height: Math.max(Style.space(160),
-                                     panel.height - Style.space(110))
-                    spacing: 0
-
-                    // messages
-                    ListView {
-                        id: msgList
-                        Layout.fillWidth: true
+                    // ---------- left: conversation list ----------
+                    ColumnLayout {
+                        Layout.preferredWidth: Style.space(250)
+                        Layout.fillWidth: !root.viewing
                         Layout.fillHeight: true
-                        Layout.minimumHeight: Style.space(80)
-                        clip: true
-                        topMargin: Style.space(4)
-                        spacing: Style.space(2)
-                        model: root.selectedConversation ? root.selectedConversation.history : []
+                        spacing: Style.space(4)
 
-                        delegate: Item {
-                            id: msgRow
-                            width: msgList.width
-                            height: Math.max(Style.space(28), msgColumn.height + Style.space(10))
-                            required property int index
-                            required property var modelData
+                        ListView {
+                            id: convList
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            topMargin: Style.space(4)
+                            clip: true
+                            spacing: Style.space(2)
+                            model: root.filteredConversations
 
-                            readonly property real textMaxWidth: msgList.width - Style.space(96) - Style.space(20)
-
-                            Rectangle {
-                                anchors.left: modelData.out ? parent.right : parent.left
-                                anchors.right: modelData.out ? parent.right : undefined
-                                anchors.leftMargin: Style.space(48)
-                                anchors.rightMargin: Style.space(48)
-                                width: msgColumn.width + Style.space(20)
-                                height: msgColumn.height + Style.space(10)
+                            highlight: Rectangle {
                                 radius: Style.cornerRadius
-                                color: modelData.out
-                                     ? Qt.rgba(0.35, 0.55, 1.0, 0.2)
-                                     : Qt.rgba(1, 1, 1, 0.08)
+                                color: Style.hoverFillFor(root.fg, Color.accent)
+                            }
 
-                                Column {
-                                    id: msgColumn
-                                    anchors.left: parent.left
-                                    anchors.top: parent.top
+                            delegate: Item {
+                                width: convList.width
+                                height: Style.space(52)
+                                required property int index
+                                required property var modelData
+
+                                Rectangle {
+                                    anchors.fill: parent
+                                    anchors.margins: Style.space(2)
+                                    visible: index === root.selectedIndex
+                                    color: Style.hoverFillFor(root.fg, Color.accent)
+                                    radius: Style.cornerRadius
+                                }
+
+                                MouseArea {
+                                    anchors.fill: parent
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: root.selectConversation(index)
+                                }
+
+                                RowLayout {
+                                    anchors.fill: parent
                                     anchors.leftMargin: Style.space(10)
                                     anchors.rightMargin: Style.space(10)
-                                    anchors.topMargin: Style.space(6)
-                                    anchors.bottomMargin: Style.space(4)
-                                    spacing: Style.space(1)
+                                    spacing: Style.space(8)
 
-                                    width: Math.max(msgText.width,
-                                                    senderText.visible ? senderText.width : 0)
+                                    // avatar circle
+                                    Rectangle {
+                                        Layout.preferredWidth: Style.space(30)
+                                        Layout.preferredHeight: Style.space(30)
+                                        radius: Style.space(15)
+                                        color: Model.avatarColor(modelData.title || modelData.name || modelData.id || modelData.number)
+
+                                        Text {
+                                            anchors.centerIn: parent
+                                            text: Model.initials(Model.displayName(modelData))
+                                            color: "white"
+                                            font.family: root.fontFam
+                                            font.pixelSize: Style.font.caption
+                                            font.bold: true
+                                        }
+                                    }
+
+                                    Column {
+                                        Layout.fillWidth: true
+                                        spacing: Style.space(2)
+
+                                        Text {
+                                            text: Model.displayName(modelData)
+                                            color: root.fg
+                                            font.family: root.fontFam
+                                            font.pixelSize: Style.font.bodySmall
+                                            font.bold: (modelData.unread || 0) > 0
+                                            elide: Text.ElideRight
+                                            width: parent.width
+                                        }
+                                        Text {
+                                            text: Model.previewOf(modelData, 34)
+                                            color: root.fg
+                                            opacity: 0.55
+                                            font.family: root.fontFam
+                                            font.pixelSize: Style.font.caption
+                                            elide: Text.ElideRight
+                                            width: parent.width
+                                        }
+                                    }
 
                                     Text {
-                                        id: senderText
-                                        visible: !modelData.out
-                                                 && root.selectedConversation
-                                                 && root.selectedConversation.kind === "group"
-                                                 && !!modelData.sender
-                                        width: Math.min(implicitWidth, msgRow.textMaxWidth)
-                                        text: modelData.sender || ""
+                                        Layout.alignment: Qt.AlignTop
+                                        text: Model.timeAgo(modelData.timestamp)
                                         color: root.fg
-                                        opacity: 0.65
+                                        opacity: (modelData.unread || 0) > 0 ? 0.9 : 0.45
                                         font.family: root.fontFam
                                         font.pixelSize: Style.font.caption
-                                        font.bold: true
-                                    }
-                                    Text {
-                                        id: msgText
-                                        width: Math.min(implicitWidth, msgRow.textMaxWidth)
-                                        text: modelData.text
-                                        color: root.fg
-                                        font.family: root.fontFam
-                                        font.pixelSize: Style.font.body
-                                        wrapMode: Text.WordWrap
+                                        font.bold: (modelData.unread || 0) > 0
                                     }
                                 }
                             }
                         }
-                    }
 
-                    // send status
-                    Text {
-                        visible: root.sendError !== ""
-                        Layout.fillWidth: true
-                        Layout.leftMargin: Style.space(12)
-                        text: root.sendError
-                        color: Color.urgent
-                        font.family: root.fontFam
-                        font.pixelSize: Style.font.caption
-                        Timer {
-                            interval: 4000
-                            onTriggered: root.sendError = ""
-                        }
-                    }
-
-                    // composer
-                    RowLayout {
-                        Layout.fillWidth: true
-                        Layout.leftMargin: Style.space(12)
-                        Layout.rightMargin: Style.space(12)
-                        Layout.bottomMargin: Style.space(12)
-                        Layout.topMargin: Style.space(6)
-                        spacing: Style.space(6)
-
-                        TextField {
-                            id: composerField
+                        // empty state
+                        Column {
+                            visible: root.conversations.length === 0
                             Layout.fillWidth: true
-                            placeholderText: "Type a message…"
-                            color: root.fg
-                            font.family: root.fontFam
-                            font.pixelSize: Style.font.body
-                            background: Rectangle {
-                                radius: Style.cornerRadius
-                                color: Util.alpha(root.fg, 0.06)
+                            spacing: Style.space(8)
+
+                            Text {
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                text: "No conversations yet"
+                                color: root.fg
+                                opacity: 0.5
+                                font.family: root.fontFam
+                                font.pixelSize: Style.font.body
                             }
-                            onTextChanged: root.composerText = text
-                            onAccepted: root.sendMessage()
+                            Text {
+                                visible: !root.stateData || !root.stateData.ok
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                text: "Bridge not connected — check signal-cli daemon"
+                                color: Color.urgent
+                                font.family: root.fontFam
+                                font.pixelSize: Style.font.caption
+                            }
                         }
+                    }
+
+                    // ---------- divider ----------
+                    Rectangle {
+                        visible: root.viewing
+                        Layout.preferredWidth: 1
+                        Layout.preferredHeight: bodyRow.height
+                        color: Util.alpha(root.fg, 0.12)
+                    }
+
+                    // ---------- right: chat ----------
+                    ColumnLayout {
+                        visible: root.viewing
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        spacing: 0
+
+                        // messages
+                        ListView {
+                            id: msgList
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            Layout.minimumHeight: Style.space(80)
+                            clip: true
+                            topMargin: Style.space(4)
+                            spacing: Style.space(2)
+                            model: root.selectedConversation ? root.selectedConversation.history : []
+
+                            delegate: Item {
+                                id: msgRow
+                                width: msgList.width
+                                height: Math.max(Style.space(28), msgColumn.height + Style.space(10))
+                                required property int index
+                                required property var modelData
+
+                                readonly property real textMaxWidth: msgList.width - Style.space(96) - Style.space(20)
+
+                                Rectangle {
+                                    anchors.left: modelData.out ? parent.right : parent.left
+                                    anchors.right: modelData.out ? parent.right : undefined
+                                    anchors.leftMargin: Style.space(24)
+                                    anchors.rightMargin: Style.space(24)
+                                    width: msgColumn.width + Style.space(20)
+                                    height: msgColumn.height + Style.space(10)
+                                    radius: Style.cornerRadius
+                                    color: modelData.out
+                                         ? Qt.rgba(0.35, 0.55, 1.0, 0.2)
+                                         : Qt.rgba(1, 1, 1, 0.08)
+
+                                    Column {
+                                        id: msgColumn
+                                        anchors.left: parent.left
+                                        anchors.top: parent.top
+                                        anchors.leftMargin: Style.space(10)
+                                        anchors.rightMargin: Style.space(10)
+                                        anchors.topMargin: Style.space(6)
+                                        anchors.bottomMargin: Style.space(4)
+                                        spacing: Style.space(1)
+
+                                        width: Math.max(msgText.width,
+                                                        senderText.visible ? senderText.width : 0)
+
+                                        Text {
+                                            id: senderText
+                                            visible: !modelData.out
+                                                     && root.selectedConversation
+                                                     && root.selectedConversation.kind === "group"
+                                                     && !!modelData.sender
+                                            width: Math.min(implicitWidth, msgRow.textMaxWidth)
+                                            text: modelData.sender || ""
+                                            color: root.fg
+                                            opacity: 0.65
+                                            font.family: root.fontFam
+                                            font.pixelSize: Style.font.caption
+                                            font.bold: true
+                                        }
+                                        Text {
+                                            id: msgText
+                                            width: Math.min(implicitWidth, msgRow.textMaxWidth)
+                                            text: modelData.text
+                                            color: root.fg
+                                            font.family: root.fontFam
+                                            font.pixelSize: Style.font.body
+                                            wrapMode: Text.WordWrap
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // send status
                         Text {
-                            text: root.sending ? "…" : "Send"
-                            color: root.fg
-                            opacity: (!root.sending && root.composerText.trim().length > 0) ? 1 : 0.35
+                            visible: root.sendError !== ""
+                            Layout.fillWidth: true
+                            Layout.leftMargin: Style.space(12)
+                            text: root.sendError
+                            color: Color.urgent
                             font.family: root.fontFam
-                            font.pixelSize: Style.font.body
-                            font.bold: true
-                            MouseArea {
-                                anchors.fill: parent
-                                anchors.margins: -Style.space(6)
-                                cursorShape: Qt.PointingHandCursor
-                                enabled: !root.sending && root.composerText.trim().length > 0
-                                onClicked: root.sendMessage()
+                            font.pixelSize: Style.font.caption
+                            Timer {
+                                interval: 4000
+                                onTriggered: root.sendError = ""
+                            }
+                        }
+
+                        // composer
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Layout.leftMargin: Style.space(12)
+                            Layout.rightMargin: Style.space(12)
+                            Layout.bottomMargin: Style.space(12)
+                            Layout.topMargin: Style.space(6)
+                            spacing: Style.space(6)
+
+                            TextField {
+                                id: composerField
+                                Layout.fillWidth: true
+                                placeholderText: "Type a message…"
+                                color: root.fg
+                                font.family: root.fontFam
+                                font.pixelSize: Style.font.body
+                                background: Rectangle {
+                                    radius: Style.cornerRadius
+                                    color: Util.alpha(root.fg, 0.06)
+                                }
+                                onTextChanged: root.composerText = text
+                                onAccepted: root.sendMessage()
+                            }
+                            Text {
+                                text: root.sending ? "…" : "Send"
+                                color: root.fg
+                                opacity: (!root.sending && root.composerText.trim().length > 0) ? 1 : 0.35
+                                font.family: root.fontFam
+                                font.pixelSize: Style.font.body
+                                font.bold: true
+                                MouseArea {
+                                    anchors.fill: parent
+                                    anchors.margins: -Style.space(6)
+                                    cursorShape: Qt.PointingHandCursor
+                                    enabled: !root.sending && root.composerText.trim().length > 0
+                                    onClicked: root.sendMessage()
+                                }
                             }
                         }
                     }
