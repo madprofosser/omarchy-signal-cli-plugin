@@ -79,12 +79,12 @@ check("3f notify title != raw number", bool(notifications) and notifications[0][
 
 # --- 3g) Gruppenname aus listGroups-Karte ------------------------------------
 reset()
-bridge.group_names["Z3J1cHBFTEU="] = ", Test Group"
+bridge.group_names["Z3J1cHBFTEU="] = "Test Group"
 ev({"sourceNumber": "+15550000002", "timestamp": 4000,
     "dataMessage": {"message": "x", "timestamp": 4000,
                     "groupInfo": {"groupId": "Z3J1cHBFTEU="}}})
 g = bridge.state["conversations"].get("group:Z3J1cHBFTEU=", {})
-check("3g group title from group_names map", g.get("title") == ", Test Group", repr(g.get("title")))
+check("3g group title from group_names map", g.get("title") == "Test Group", repr(g.get("title")))
 
 # --- 4) syncMessage.sentMessage: eigene DM vom Handy -------------------------
 reset(); notifications.clear()
@@ -141,11 +141,11 @@ check("8 note-to-self outgoing", c.get("direction") == "out" and c.get("unread")
 
 # --- 9) Kontaktname schlägt Rohnummer -----------------------------------------
 reset()
-bridge.contact_names["+15550000004"] = ""
+bridge.contact_names["+15550000004"] = "Test Contact"  # fiktiver Name — keine echten Kontakte/Dinge testen
 ev({"sourceNumber": "+15550000004", "timestamp": 9500,
     "dataMessage": {"message": "hi", "timestamp": 9500}})
 c = bridge.state["conversations"].get("+15550000004", {})
-check("9 contact name wins over raw number", c.get("title") == "", repr(c.get("title")))
+check("9 contact name wins over raw number", c.get("title") == "Test Contact", repr(c.get("title")))
 
 # --- 10) drain_reads mit neuem id-Feld -----------------------------------------
 reset()
