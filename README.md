@@ -162,7 +162,7 @@ Panel/Bar ──send/read──► outbox.jsonl / read.jsonl ──► bridge.py
 ## Files
 
 | File | Purpose |
-|---|---|
+| --- | --- |
 | `BarWidget.qml` | Bar icon + unread badge, left-click opens panel, middle-click marks all read |
 | `Panel.qml` | Conversation list + chat view + composer |
 | `Model.js` | Pure JS helpers (timeAgo, initials, displayName, unreadTotal) — unit-testable without Qt |
