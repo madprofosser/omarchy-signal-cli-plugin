@@ -31,7 +31,11 @@ Panel {
     property string selectedConvId: ""
     property bool viewing: false
     property string filterText: ""
-    property string lastRawState: ""
+    // Conversation-payload fingerprint: the bridge bumps "updated" on every
+    // heartbeat flush; comparing the conversations array instead of raw bytes
+    // stops byte-identical refreshes from rebuilding the ListViews (which
+    // silently resets the chat's scroll position to the top).
+    property string lastConvsJson: ""
 
     // --- send state ---
     property bool sending: false
@@ -175,12 +179,12 @@ Panel {
     function loadState() {
         try {
             var raw = stateFile.text()
-            // Skip no-op reloads: reassigning the array on every poll would
-            // rebuild the whole ListView for byte-identical data.
-            if (!raw || raw === root.lastRawState) return
-            root.lastRawState = raw
+            if (!raw) return
             var d = JSON.parse(raw)
             root.stateData = d
+            var convsJson = JSON.stringify(d.conversations || null)
+            if (convsJson === root.lastConvsJson) return
+            root.lastConvsJson = convsJson
             if (d && Array.isArray(d.conversations)) {
                 root.conversations = d.conversations
             }
@@ -632,7 +636,12 @@ Panel {
                                 readonly property real textMaxWidth: msgList.width - Style.space(96) - Style.space(20)
 
                                 Rectangle {
-                                    anchors.left: modelData.out ? parent.right : parent.left
+                                    // Anchor ONE side only: setting both
+                                    // anchors.left AND anchors.right makes the
+                                    // anchors override width (negative extent
+                                    // here) → outgoing bubbles were 0-width,
+                                    // i.e. own messages rendered invisible.
+                                    anchors.left: modelData.out ? undefined : parent.left
                                     anchors.right: modelData.out ? parent.right : undefined
                                     anchors.leftMargin: Style.space(24)
                                     anchors.rightMargin: Style.space(24)

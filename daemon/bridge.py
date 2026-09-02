@@ -328,12 +328,12 @@ def drain_outbox() -> None:
             continue
         try:
             entry = json.loads(line)
-        except json.JSONDecodeError:
+            chat_id = str(entry.get("id") or entry.get("number") or "")
+            text = str(entry.get("text") or "")
+            ts_ms = int(entry.get("ts") or time.time() * 1000)
+        except (json.JSONDecodeError, ValueError, AttributeError):
             log.warning("outbox: dropping malformed line: %r", line[:120])
             continue
-        chat_id = str(entry.get("id") or entry.get("number") or "")
-        text = str(entry.get("text") or "")
-        ts_ms = int(entry.get("ts") or time.time() * 1000)
         if not chat_id:
             continue
         kind = str(entry.get("kind") or ("group" if chat_id.startswith("group:") else "dm"))
@@ -467,6 +467,10 @@ def _process_data_message(envelope: dict, dm: dict, outgoing: bool) -> None:
     text = str(dm.get("message") or "")
     if not text and dm.get("attachments"):
         text = "(Anhang)"
+    if not text:
+        # Reactions, key-exchange, view-once controls etc. carry a text-less
+        # dataMessage — they'd pile empty bubbles into the history.
+        return
     ts_ms = int(dm.get("timestamp") or envelope.get("timestamp") or time.time() * 1000)
     title = resolve_title(kind, chat_id, inline_name, group_id)
 

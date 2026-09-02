@@ -158,6 +158,15 @@ bridge.drain_reads()
 check("10 drain_reads by id",
       bridge.state["conversations"]["group:Z3J1cHBFTEU="]["unread"] == 0)
 
+# --- 11) Textlose dataMessages (Reactions etc.) erzeugen History-Müll ----------
+reset()
+ev({"sourceNumber": "+15550000001", "timestamp": 9600,
+    "dataMessage": {"message": "", "timestamp": 9600,
+                    "reaction": {"emoji": "\U0001f44d", "targetTimestamp": 9500}}})
+check("11 reaction skipped (no empty bubbles)",
+      "+15550000001" not in bridge.state["conversations"],
+      str(list(bridge.state["conversations"])))
+
 print()
 print("ERGEBNIS:", "ALLE GRÜN" if not FAIL else f"{len(FAIL)} FEHLER: {FAIL}")
 sys.exit(1 if FAIL else 0)
