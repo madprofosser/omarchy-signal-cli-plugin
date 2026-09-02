@@ -1,5 +1,10 @@
 # Signal — Omarchy Plugin
 
+> **Disclaimer — fully AI-generated code.** This plugin (including the bridge
+> daemon, CLI and all fixes) was created by AI agents — **Qwen3.8-37B** and
+> **Qwen3.8-Flash-Next** — running in Pi/Hermes agent harnesses, with a human
+> reviewing and steering only. No line was hand-typed.
+
 Signal-CLI integration for the Omarchy bar. Send and receive Signal messages natively from your bar — no web client, no Electron bloat.
 
 > **Status: 0.9.0.** Feature-complete for daily use, but not declared 1.0 until
