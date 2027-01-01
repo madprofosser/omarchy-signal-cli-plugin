@@ -3,3 +3,4 @@
 *.qmlc
 *.jsc
 __pycache__/
+reports/
