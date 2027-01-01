@@ -2,15 +2,22 @@
 """Tests für signal-bridge Phase 2: Gruppen-Keying, Sync-Verarbeitung,
 Echo-Dedup, Kontakt-Namen, UUID-Fallback.
 
-Direkt ausführen: python3 test_bridge.py  (keine Side Effects auf state.json —
-handle_sse_event markiert nur dirty, flush passiert nicht).
+Direkt ausführen: python3 test_bridge.py  (alle Pfade zeigen in ein
+temporäres Verzeichnis; handle_sse_event markiert nur dirty).
 """
 import json
 import os
 import sys
+import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import bridge  # noqa: E402
+
+_TEST_DIR = tempfile.TemporaryDirectory(prefix="signal-bridge-test-")
+bridge.SIGNAL_DIR = _TEST_DIR.name
+bridge.STATE_FILE = os.path.join(_TEST_DIR.name, "state.json")
+bridge.OUTBOX_FILE = os.path.join(_TEST_DIR.name, "outbox.jsonl")
+bridge.READ_FILE = os.path.join(_TEST_DIR.name, "read.jsonl")
 
 # Tests dürfen nicht vom Signal_OWN_NUMBER der Umgebung abhängen:
 # deterministische Kunstnummer setzen (Default-Fallback ist bewusst leer).
@@ -34,6 +41,8 @@ def reset():
     bridge.state["ok"] = True
     bridge.contact_names.clear()
     bridge.group_names.clear()
+    bridge.uuid_by_number.clear()
+    bridge.dirty[0] = False
 
 
 def ev(envelope, event="receive"):
@@ -46,13 +55,14 @@ ev({"sourceNumber": "+15550000001", "sourceUuid": "u-test",
     "sourceName": "Test Contact", "timestamp": 1000,
     "dataMessage": {"message": "Hallo", "timestamp": 1000}})
 convs = bridge.state["conversations"]
-check("1a DM keyed by number", "+15550000001" in convs, str(list(convs)))
-c = convs.get("+15550000001", {})
+check("1a DM keyed by uuid", "u-test" in convs, str(list(convs)))
+c = convs.get("u-test", {})
 check("1b kind=dm", c.get("kind") == "dm")
 check("1c title=sourceName", c.get("title") == "Test Contact", repr(c.get("title")))
 check("1d unread=1", c.get("unread") == 1)
 check("1e notification fired", len(notifications) == 1, str(notifications))
 check("1f uuid stored for send", c.get("uuid") == "u-test")
+check("1g number alias stored", c.get("number") == "+15550000001", repr(c))
 
 # --- 2) DM ohne sourceNumber -> UUID-Fallback -------------------------------
 reset()
@@ -60,6 +70,22 @@ ev({"sourceUuid": "u-mystery", "sourceName": "Mysterio", "timestamp": 2000,
     "dataMessage": {"message": "hi", "timestamp": 2000}})
 convs = bridge.state["conversations"]
 check("2 keyed by uuid (sourceNumber fehlt)", "u-mystery" in convs, str(list(convs)))
+
+# --- 2b) Number/UUID aliases share one conversation --------------------------
+reset()
+bridge.rpc = lambda method, params=None: (
+    [{"number": "+15550000003", "uuid": "uuid-test"}]
+    if method == "listContacts" else []
+)
+bridge.refresh_maps()
+ev({"sourceUuid": "uuid-test", "timestamp": 2100,
+    "dataMessage": {"message": "hello", "timestamp": 2100}})
+ev({"syncMessage": {"sentMessage": {"destinationNumber": "+15550000003",
+                                    "message": "reply", "timestamp": 2101}}},
+   event="sync")
+check("2b UUID and number merge", list(convs) == ["uuid-test"], str(list(convs)))
+check("2b number alias retained",
+      convs.get("uuid-test", {}).get("number") == "+15550000003", repr(convs))
 
 # --- 3) Gruppen-Nachricht ----------------------------------------------------
 reset(); notifications.clear()
@@ -167,6 +193,40 @@ check("11 reaction skipped (no empty bubbles)",
       "+15550000001" not in bridge.state["conversations"],
       str(list(bridge.state["conversations"])))
 
+# --- 12) A processing failure must not truncate unprocessed queue entries ----
+reset()
+with open(bridge.OUTBOX_FILE, "w", encoding="utf-8") as f:
+    f.write(json.dumps({"id": "+15550000006", "text": "retry", "ts": 10000}) + "\n")
+original_touch = bridge.touch_conversation
+def failing_touch(*args, **kwargs):
+    raise RuntimeError("injected processing failure")
+bridge.touch_conversation = failing_touch
+try:
+    bridge.drain_outbox()
+except RuntimeError:
+    pass
+finally:
+    bridge.touch_conversation = original_touch
+with open(bridge.OUTBOX_FILE, encoding="utf-8") as f:
+    queued = f.read()
+check("12 failed queue entry retained", "retry" in queued, repr(queued))
+
+# --- 13) Persisted duplicate copies must not double-count unread -------------
+reset()
+duplicate_entry = {"ts": 11000, "text": "same", "out": False}
+with open(bridge.STATE_FILE, "w", encoding="utf-8") as f:
+    json.dump({"conversations": [
+        {"id": "uuid-test", "number": "+15550000003", "uuid": "uuid-test",
+         "unread": 1, "history": [duplicate_entry]},
+        {"id": "+15550000003", "number": "+15550000003", "uuid": "uuid-test",
+         "unread": 1, "history": [dict(duplicate_entry)]},
+    ]}, f)
+bridge.load_state()
+merged = bridge.state["conversations"].get("uuid-test", {})
+check("13 duplicate merge unread counted once", merged.get("unread") == 1, repr(merged))
+check("13 duplicate merge history deduplicated", len(merged.get("history", [])) == 1, repr(merged))
+
 print()
 print("ERGEBNIS:", "ALLE GRÜN" if not FAIL else f"{len(FAIL)} FEHLER: {FAIL}")
+_TEST_DIR.cleanup()
 sys.exit(1 if FAIL else 0)

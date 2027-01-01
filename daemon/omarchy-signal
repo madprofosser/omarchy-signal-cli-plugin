@@ -12,6 +12,7 @@ Subcommands:
   groups               List all groups from the daemon (JSON).
 """
 
+import fcntl
 import json
 import os
 import sys
@@ -24,6 +25,26 @@ SIGNAL_DIR = os.path.expanduser("~/.config/omarchy/signal")
 OUTBOX_FILE = os.path.join(SIGNAL_DIR, "outbox.jsonl")
 READ_FILE = os.path.join(SIGNAL_DIR, "read.jsonl")
 STATE_FILE = os.path.join(SIGNAL_DIR, "state.json")
+
+
+def ensure_secure_storage() -> None:
+    os.makedirs(SIGNAL_DIR, mode=0o700, exist_ok=True)
+    os.chmod(SIGNAL_DIR, 0o700)
+    for path in (STATE_FILE, OUTBOX_FILE, READ_FILE):
+        try:
+            os.chmod(path, 0o600)
+        except FileNotFoundError:
+            pass
+
+
+def append_jsonl(path: str, entry: dict) -> None:
+    ensure_secure_storage()
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    with os.fdopen(fd, "a", encoding="utf-8") as f:
+        fcntl.flock(f.fileno(), fcntl.LOCK_EX)
+        os.chmod(path, 0o600)
+        f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        f.flush()
 
 
 def rpc(method: str, params: dict) -> dict:
@@ -54,13 +75,14 @@ def load_state() -> dict:
 
 def find_conversation(state: dict, chat_id: str) -> dict | None:
     for c in state.get("conversations", []):
-        if c.get("id") == chat_id or c.get("number") == chat_id:
+        if chat_id in (c.get("id"), c.get("number"), c.get("uuid")):
             return c
     return None
 
 
 def cmd_send(chat_id: str, text: str) -> None:
     """Send via the daemon (group or DM) and record the send in the outbox."""
+    ensure_secure_storage()
     state = load_state()
     is_group = chat_id.startswith("group:")
     conv = find_conversation(state, chat_id) or {}
@@ -78,32 +100,53 @@ def cmd_send(chat_id: str, text: str) -> None:
     kind = "group" if is_group else "dm"
     title = str(conv.get("title") or conv.get("name") or "")
 
+    if is_group:
+        canonical_id = str(conv.get("id") or chat_id)
+        number = ""
+        uuid = ""
+        group_id = chat_id[6:]
+    else:
+        canonical_id = str(conv.get("uuid") or conv.get("id") or chat_id)
+        number = str(conv.get("number") or (chat_id if chat_id.startswith("+") else ""))
+        uuid = str(
+            conv.get("uuid")
+            or (chat_id if chat_id and not chat_id.startswith("+") else "")
+        )
+        group_id = ""
+
     # Append to outbox for bridge pickup (bridge dedups against the sync echo
     # via ts). The bridge is the single writer of state.json: a CLI
     # read-modify-write here would race the bridge's atomic flush and could
     # drop messages received in between. The bridge drains the outbox within
     # ~2 s and the panel refreshes via watchChanges.
-    os.makedirs(SIGNAL_DIR, exist_ok=True)
-    entry = {"id": chat_id, "kind": kind, "title": title, "text": text, "ts": ts}
-    with open(OUTBOX_FILE, "a", encoding="utf-8") as f:
-        f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    entry = {"id": canonical_id, "kind": kind, "title": title, "text": text, "ts": ts}
+    if number:
+        entry["number"] = number
+    if uuid:
+        entry["uuid"] = uuid
+    if group_id:
+        entry["groupId"] = group_id
+    append_jsonl(OUTBOX_FILE, entry)
 
     print("sent")
 
 
 def cmd_read(chat_id: str) -> None:
     """Append a read marker so the bridge can zero the unread counter."""
-    os.makedirs(SIGNAL_DIR, exist_ok=True)
-    with open(READ_FILE, "a", encoding="utf-8") as f:
-        f.write(json.dumps({"id": chat_id}) + "\n")
+    ensure_secure_storage()
+    conv = find_conversation(load_state(), chat_id) or {}
+    canonical_id = str(
+        conv.get("uuid") or conv.get("id") or chat_id
+        if not chat_id.startswith("group:")
+        else conv.get("id") or chat_id
+    )
+    append_jsonl(READ_FILE, {"id": canonical_id})
     print("ok")
 
 
 def cmd_read_all() -> None:
     """Mark all conversations as read (writes a special all-read marker)."""
-    os.makedirs(SIGNAL_DIR, exist_ok=True)
-    with open(READ_FILE, "a", encoding="utf-8") as f:
-        f.write(json.dumps({"id": "*", "all": True}) + "\n")
+    append_jsonl(READ_FILE, {"id": "*", "all": True})
     print("ok")
 
 

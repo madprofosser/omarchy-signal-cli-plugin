@@ -99,7 +99,8 @@ cp daemon/systemd/signal-bridge.service ~/.config/systemd/user/
 
 Then edit `~/.config/systemd/user/signal-bridge.service` and set your real
 number in the `Environment=SIGNAL_OWN_NUMBER=` line (the bridge needs it to
-classify outgoing messages).
+classify outgoing messages). Without a real number, the bridge exits with
+status 1 instead of starting with misclassified own messages.
 
 ```bash
 systemctl --user enable --now signal-bridge.service
@@ -152,6 +153,9 @@ Panel/Bar ──send/read──► outbox.jsonl / read.jsonl ──► bridge.py
 
 ## Privacy Notes
 
+- The bridge stores `state.json`, `outbox.jsonl` and `read.jsonl` below
+  `~/.config/omarchy/signal` with directory mode `0700` and file mode `0600`.
+  Existing permissions are tightened when the bridge starts.
 - The message text passed to `omarchy-signal send` travels as a process
   argument and is briefly visible to other processes of the **same user**
   via `ps`. On a single-seat desktop this is a non-issue; on shared systems,

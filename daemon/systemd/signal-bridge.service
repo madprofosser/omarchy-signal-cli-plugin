@@ -5,10 +5,9 @@ Wants=signal-cli.service
 
 [Service]
 Type=simple
-# Pflicht: eigene Nummer eintragen — der Bridge-Deamon klassifiziert damit
-# ausgehende Nachrichten. Ohne diese Variable laufen eigene Meldungen als
-# eingehend auf (der Bridge-Code warnt dann im Log).
-Environment="SIGNAL_OWN_NUMBER=+49XXXXXXXXXX"
+# Eigene Nummer eintragen — der Bridge-Deamon klassifiziert damit
+# ausgehende Nachrichten. Ohne echte Nummer stoppt der Start mit Exit-Code 1.
+Environment="SIGNAL_OWN_NUMBER="
 ExecStart=/usr/bin/python3 %h/.config/omarchy/signal/bridge.py
 Restart=always
 RestartSec=3

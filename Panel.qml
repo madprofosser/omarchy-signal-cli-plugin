@@ -125,14 +125,21 @@ Panel {
     function selectConversation(index) {
         var convs = root.filteredConversations
         if (index < 0 || index >= convs.length) return
-        root.selectedIndex = index
-        root.selectedConvId = root.convId(convs[index])
+        var selectedId = root.convId(convs[index])
+        root.selectedConvId = selectedId
         root.viewing = true
         root.filterText = ""
+        var allConvs = root.conversations
+        for (var i = 0; i < allConvs.length; i++) {
+            if (root.convId(allConvs[i]) === selectedId) {
+                root.selectedIndex = i
+                break
+            }
+        }
         // mark read via bridge
         readProc.running = false
         readProc.command = [
-            "omarchy-signal", "read", root.convId(convs[index])
+            "omarchy-signal", "read", selectedId
         ]
         readProc.running = true
     }
