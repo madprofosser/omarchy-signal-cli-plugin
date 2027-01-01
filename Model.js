@@ -64,10 +64,16 @@ function unreadSummary(conversations) {
 function previewOf(conv, max = 60) {
   const hist = conv && Array.isArray(conv.history) ? conv.history : [];
   const last = hist.length ? hist[hist.length - 1] : null;
-  if (!last || !last.text) return conv && conv.preview ? conv.preview : "";
-  let t = String(last.text).replace(/\s+/g, " ").trim();
-  if (last.out) t = "You: " + t;
-  else if (last.sender) t = last.sender + ": " + t;  // group chats
+  let t = "";
+  if (!last || !last.text) {
+    // Legacy state can contain only a raw, potentially multiline preview.
+    t = conv && conv.preview ? String(conv.preview) : "";
+  } else {
+    t = String(last.text);
+    if (last.out) t = "You: " + t;
+    else if (last.sender) t = last.sender + ": " + t;  // group chats
+  }
+  t = t.replace(/\s+/g, " ").trim();
   if (t.length > max) t = t.slice(0, max - 1) + "…";
   return t;
 }
