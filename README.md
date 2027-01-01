@@ -32,8 +32,8 @@
 - A registered or linked Signal account.
 - `omarchy-signal` must be available on the Omarchy shell's `PATH`.
 
-The local daemon on `omarchbee` is `signal-cli 0.14.11`, and its health
-endpoint responded during this documentation pass. Compatibility with other
+The local daemon is `signal-cli 0.14.11`, and its health endpoint responded
+during this documentation pass. Compatibility with other
 signal-cli versions is **[UNVERIFIED]**; no minimum version is asserted here.
 
 ## Architecture and data flow
