@@ -25,9 +25,8 @@ Panel {
 
     // --- conversation state ---
     property var conversations: []
-    property int selectedIndex: 0
-    // Identity of the open conversation. Indexes drift when the bridge
-    // re-sorts after an incoming message; ids don't.
+    // Identity of the selected conversation. IDs remain stable across
+    // filtering and bridge re-sorts; indexes do not.
     property string selectedConvId: ""
     property bool viewing: false
     property string filterText: ""
@@ -129,13 +128,6 @@ Panel {
         root.selectedConvId = selectedId
         root.viewing = true
         root.filterText = ""
-        var allConvs = root.conversations
-        for (var i = 0; i < allConvs.length; i++) {
-            if (root.convId(allConvs[i]) === selectedId) {
-                root.selectedIndex = i
-                break
-            }
-        }
         // mark read via bridge
         readProc.running = false
         readProc.command = [
@@ -144,11 +136,23 @@ Panel {
         readProc.running = true
     }
 
+    function activateSelectedConversation() {
+        var convs = root.filteredConversations
+        if (convs.length === 0) return
+        var index = 0
+        for (var i = 0; i < convs.length; i++) {
+            if (root.convId(convs[i]) === root.selectedConvId) {
+                index = i
+                break
+            }
+        }
+        root.selectConversation(index)
+    }
+
     // Esc semantics: chat → list → closed. Not a one-way street.
     function goBack() {
         if (root.viewing) {
             root.viewing = false
-            root.selectedConvId = ""
             keyCatcher.forceActiveFocus()
         } else {
             root.close()
@@ -289,21 +293,29 @@ Panel {
                         0, msgList.contentY - Style.space(48))
                     return
                 }
-                var count = root.filteredConversations.length
-                if (count === 0) return
+                var convs = root.filteredConversations
+                if (convs.length === 0 || dy === 0) return
+                var index = -1
+                for (var i = 0; i < convs.length; i++) {
+                    if (root.convId(convs[i]) === root.selectedConvId) {
+                        index = i
+                        break
+                    }
+                }
                 if (dy > 0)
-                    root.selectedIndex = Math.min(root.selectedIndex + 1, count - 1)
-                else if (dy < 0)
-                    root.selectedIndex = Math.max(0, root.selectedIndex - 1)
+                    index = Math.min(index + 1, convs.length - 1)
+                else
+                    index = Math.max(0, index - 1)
+                root.selectedConvId = root.convId(convs[index])
             }
 
             onActivateRequested: {
-                if (!root.viewing) root.selectConversation(root.selectedIndex)
+                if (!root.viewing) root.activateSelectedConversation()
             }
 
             onReturnRequested: {
                 if (root.viewing) root.sendMessage()
-                else root.selectConversation(root.selectedIndex)
+                else root.activateSelectedConversation()
             }
 
             onCloseRequested: root.goBack()
@@ -484,7 +496,7 @@ Panel {
                                 Rectangle {
                                     anchors.fill: parent
                                     anchors.margins: Style.space(2)
-                                    visible: index === root.selectedIndex
+                                    visible: root.convId(modelData) === root.selectedConvId
                                     color: Style.hoverFillFor(root.fg, Color.accent)
                                     radius: Style.cornerRadius
                                 }

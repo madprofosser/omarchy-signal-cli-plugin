@@ -125,7 +125,6 @@ omarchy shell reload   # or: omarchy plugin enable signal-cli
 The `omarchy-signal` helper (in `~/.local/bin/`):
 
 ```bash
-omarchy-signal list                     # list recent conversations (JSON)
 omarchy-signal read <id>                # mark conversation as read
 omarchy-signal read-all                 # mark all as read
 omarchy-signal send <id> "msg"          # send a message

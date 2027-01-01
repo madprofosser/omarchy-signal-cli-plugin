@@ -38,11 +38,13 @@ Only the Python standard library is used.
 
 from __future__ import annotations
 
+import copy
 import fcntl
 import http.client
 import json
 import logging
 import os
+import re
 import signal
 import subprocess
 import threading
@@ -71,9 +73,9 @@ NOTIFICATION_GLYPH = "\U000F074E"  # MDI "chat" glyph via Nerd Font
 log = logging.getLogger("signal-bridge")
 
 def validate_own_number() -> bool:
-    if not OWN_NUMBER or OWN_NUMBER == OWN_NUMBER_PLACEHOLDER:
+    if not isinstance(OWN_NUMBER, str) or not re.fullmatch(r"\+[1-9]\d{7,14}", OWN_NUMBER):
         log.warning(
-            "SIGNAL_OWN_NUMBER is missing or still the placeholder — refusing to start. "
+            "SIGNAL_OWN_NUMBER must be a valid E.164 number — refusing to start. "
             "Set Environment=SIGNAL_OWN_NUMBER to your real number in "
             "signal-bridge.service."
         )
@@ -89,7 +91,7 @@ state: dict = {
     "own_number": OWN_NUMBER,
     "conversations": {},  # keyed by chat_id (number / uuid / "group:<id>")
 }
-dirty = [False]  # list so the nested functions can mutate without global
+dirty = [0]  # generation counter, guarded by state_lock
 stop_event = threading.Event()
 
 # Daemon-derived lookup maps (no disk cache on purpose: daemon is source of truth).
@@ -99,7 +101,13 @@ uuid_by_number: dict[str, str] = {}  # number -> uuid (preferred send target)
 
 
 def set_dirty() -> None:
-    dirty[0] = True
+    with state_lock:
+        dirty[0] += 1
+
+
+def dirty_pending() -> bool:
+    with state_lock:
+        return dirty[0] != 0
 
 
 def ensure_secure_storage() -> None:
@@ -123,6 +131,21 @@ def locked_queue(path: str):
         os.chmod(path, 0o600)
         f.seek(0)
         yield f
+
+
+def _normalize_latest_message(conv: dict) -> None:
+    history = conv.get("history") or []
+    history.sort(key=lambda entry: entry.get("ts") or 0)
+    conv["history"] = history[-MAX_HISTORY:]
+    if not conv["history"]:
+        return
+    latest = conv["history"][-1]
+    if latest.get("ts") is not None:
+        conv["timestamp"] = latest["ts"]
+    if latest.get("text"):
+        conv["preview"] = latest["text"]
+    if "out" in latest:
+        conv["direction"] = "out" if latest.get("out") else "in"
 
 
 def _merge_conversation(target: dict, source: dict) -> None:
@@ -162,10 +185,7 @@ def _merge_conversation(target: dict, source: dict) -> None:
         target["unread"] = target_unread + source_unread - min(
             duplicate_incoming, target_unread, source_unread
         )
-    if (source.get("timestamp") or 0) > (target.get("timestamp") or 0):
-        for field in ("preview", "timestamp", "direction"):
-            if field in source:
-                target[field] = source[field]
+    _normalize_latest_message(target)
     if source.get("title") and (
         not target.get("title") or target.get("title") == target.get("id")
     ):
@@ -280,27 +300,42 @@ def _find_conversation(chat_id: str):
 # ------------------------------------------------------------------- state handling
 
 def flush_state() -> None:
-    """Atomically write state.json from the in-memory model."""
+    """Persist a consistent snapshot and retain dirty state on concurrent writes."""
     ensure_secure_storage()
-    with state_lock:
-        convs = sorted(
-            state["conversations"].values(),
-            key=lambda c: c.get("timestamp") or 0,
-            reverse=True,
-        )[:MAX_CONVERSATIONS]
-        payload = {
-            "ok": state["ok"],
-            "updated": int(time.time()),
-            "own_number": OWN_NUMBER,
-            "conversations": convs,
-        }
-    tmp = STATE_FILE + ".tmp"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        os.chmod(tmp, 0o600)
-        json.dump(payload, f, ensure_ascii=False)
-        f.write("\n")
-    os.replace(tmp, STATE_FILE)
+    while True:
+        with state_lock:
+            generation = dirty[0]
+            convs = copy.deepcopy(
+                sorted(
+                    state["conversations"].values(),
+                    key=lambda c: c.get("timestamp") or 0,
+                    reverse=True,
+                )[:MAX_CONVERSATIONS]
+            )
+            payload = {
+                "ok": state["ok"],
+                "updated": int(time.time()),
+                "own_number": OWN_NUMBER,
+                "conversations": convs,
+            }
+        tmp = STATE_FILE + ".tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            os.chmod(tmp, 0o600)
+            json.dump(payload, f, ensure_ascii=False)
+            f.write("\n")
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, STATE_FILE)
+        dir_fd = os.open(SIGNAL_DIR, os.O_RDONLY)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
+        with state_lock:
+            if dirty[0] == generation:
+                dirty[0] = 0
+                return
 
 
 def _normalize_conversations() -> None:
@@ -348,6 +383,8 @@ def load_state() -> None:
             state["conversations"][cid] = conv
             restored += 1
         _normalize_conversations()
+        for conv in state["conversations"].values():
+            _normalize_latest_message(conv)
     if restored:
         set_dirty()
         log.info("restored %d conversation(s) from previous state", restored)
@@ -365,10 +402,13 @@ def touch_conversation(
     number: str = "",
     uuid: str = "",
     group_id: str = "",
+    edit_ts: int | None = None,
 ) -> bool:
-    """Update one conversation; returns True when a *new* incoming message arrived
-    (i.e. a notification should fire). Duplicate timestamps are ignored — this
-    dedups CLI outbox merges against syncMessage echoes."""
+    """Update a conversation; returns True for a new incoming message.
+
+    Duplicate timestamps are ignored for normal messages. An edit updates the
+    entry identified by edit_ts instead of appending a new bubble.
+    """
     with state_lock:
         chat_id, conv = _resolve_conversation(chat_id, number, uuid, group_id)
         if conv is None:
@@ -397,23 +437,61 @@ def touch_conversation(
             conv["uuid"] = uuid
         if group_id:
             conv["groupId"] = group_id
-        if title and title != conv.get("title"):
-            conv["title"] = title
+        raw_titles = {
+            chat_id,
+            number,
+            uuid,
+            str(conv.get("id") or ""),
+            str(conv.get("number") or ""),
+            str(conv.get("uuid") or ""),
+        }
+        raw_titles.discard("")
+        current_title = conv.get("title") or ""
+        if title and title != current_title:
+            if not current_title or current_title in raw_titles or title not in raw_titles:
+                conv["title"] = title
+
+        history = conv.setdefault("history", [])
+        history.sort(key=lambda entry: entry.get("ts") or 0)
+        if edit_ts is not None:
+            target = next((entry for entry in history if entry.get("ts") == edit_ts), None)
+            if target is not None:
+                target["text"] = text
+                target["edited"] = True
+                if sender:
+                    target["sender"] = sender
+                if history[-1] is target:
+                    conv["preview"] = text[:300] or conv["preview"]
+                    conv["timestamp"] = target["ts"]
+                    conv["direction"] = "out" if target.get("out") else "in"
+                set_dirty()
+                return False
+            # If the original is outside the retained history, keep the edit at
+            # its target timestamp without counting it as a new incoming message.
+            ts_ms = edit_ts
 
         # echo/duplicate guard: same timestamp already recorded -> no re-append
-        if any(h.get("ts") == ts_ms for h in conv.get("history", [])):
+        if any(h.get("ts") == ts_ms for h in history):
             return False
 
-        conv["preview"] = text[:300] or conv["preview"]
-        conv["timestamp"] = ts_ms
-        conv["direction"] = "out" if outgoing else "in"
+        previous_ts = max(
+            [conv.get("timestamp") or 0]
+            + [entry.get("ts") or 0 for entry in history]
+        )
         entry = {"ts": ts_ms, "text": text, "out": outgoing}
+        if edit_ts is not None:
+            entry["edited"] = True
         if sender:
             entry["sender"] = sender
-        conv.setdefault("history", []).append(entry)
-        del conv["history"][:-MAX_HISTORY]
-        notify_needed = not outgoing
-        if not outgoing:
+        history.append(entry)
+        history.sort(key=lambda entry: entry.get("ts") or 0)
+        del history[:-MAX_HISTORY]
+        if ts_ms >= previous_ts:
+            conv["preview"] = text[:300] or conv["preview"]
+            conv["timestamp"] = ts_ms
+            conv["direction"] = "out" if outgoing else "in"
+        notify_needed = not outgoing and edit_ts is None
+        if not outgoing and edit_ts is None:
             conv["unread"] = conv.get("unread", 0) + 1
     set_dirty()
     return notify_needed
@@ -522,6 +600,9 @@ def drain_outbox() -> None:
         return
     with locked_queue(OUTBOX_FILE) as f:
         lines = f.readlines()
+        if not lines:
+            return
+        processed = False
         for line in lines:
             line = line.strip()
             if not line:
@@ -538,6 +619,7 @@ def drain_outbox() -> None:
                 continue
             if not chat_id:
                 continue
+            processed = True
             if not number and chat_id.startswith("+"):
                 number = chat_id
             if (
@@ -555,10 +637,16 @@ def drain_outbox() -> None:
                 chat_id, kind, str(entry.get("title") or ""), text, ts_ms,
                 outgoing=True, number=number, uuid=uuid, group_id=group_id,
             )
-        # Only processed entries are removed. If processing raises, the file
-        # remains intact and the next run can retry without losing new appends.
+        if processed:
+            # Persist before removing queue entries. A crash afterwards leaves
+            # the entries available for deduplicated retry.
+            flush_state()
+        # Only processed entries are removed. If processing or persistence raises,
+        # the file remains intact and the next run can retry without losing appends.
         f.seek(0)
         f.truncate()
+        f.flush()
+        os.fsync(f.fileno())
 
 
 def drain_reads() -> None:
@@ -567,6 +655,9 @@ def drain_reads() -> None:
         return
     with locked_queue(READ_FILE) as f:
         lines = f.readlines()
+        if not lines:
+            return
+        processed = False
         for line in lines:
             line = line.strip()
             if not line:
@@ -580,6 +671,7 @@ def drain_reads() -> None:
             chat_id = str(entry.get("id") or entry.get("number") or "")
             read_all = bool(entry.get("all")) or chat_id == "*"
             if read_all:
+                processed = True
                 with state_lock:
                     for conv in state["conversations"].values():
                         if conv.get("unread"):
@@ -588,13 +680,18 @@ def drain_reads() -> None:
                 continue
             if not chat_id:
                 continue
+            processed = True
             with state_lock:
                 conv = _find_conversation(chat_id)
                 if conv and conv.get("unread"):
                     conv["unread"] = 0
                     set_dirty()
+        if processed:
+            flush_state()
         f.seek(0)
         f.truncate()
+        f.flush()
+        os.fsync(f.fileno())
 
 
 def notify_incoming(title: str, body: str) -> None:
@@ -630,9 +727,15 @@ def handle_sse_event(event: str, data: str) -> None:
 
     data_message = envelope.get("dataMessage")
     outgoing = False
+    edit_ts = None
     if not data_message:
         edit = envelope.get("editMessage") or {}
         data_message = edit.get("dataMessage")
+        if data_message:
+            try:
+                edit_ts = int(edit.get("targetSentTimestamp") or 0) or None
+            except (TypeError, ValueError):
+                edit_ts = None
     if not data_message:
         sent = (envelope.get("syncMessage") or {}).get("sentMessage")
         if not sent:
@@ -640,10 +743,12 @@ def handle_sse_event(event: str, data: str) -> None:
         data_message = sent
         outgoing = True
 
-    _process_data_message(envelope, data_message, outgoing)
+    _process_data_message(envelope, data_message, outgoing, edit_ts=edit_ts)
 
 
-def _process_data_message(envelope: dict, dm: dict, outgoing: bool) -> None:
+def _process_data_message(
+    envelope: dict, dm: dict, outgoing: bool, edit_ts: int | None = None
+) -> None:
     group = dm.get("groupInfo") or dm.get("group") or {}
     group_id = str(group.get("groupId") or group.get("groupIdentifier") or "")
 
@@ -707,6 +812,7 @@ def _process_data_message(envelope: dict, dm: dict, outgoing: bool) -> None:
         number=number,
         uuid=uuid,
         group_id=group_id,
+        edit_ts=edit_ts,
     ):
         notify_incoming(notify_title, text or "(Nachricht)")
 
@@ -805,14 +911,12 @@ def main() -> int:
                 set_dirty()  # re-resolve titles lazily on next touch
             drain_outbox()
             drain_reads()
-            if dirty[0]:
+            if dirty_pending():
                 flush_state()
-                dirty[0] = False
     finally:
         sse_thread.join(timeout=5.0)
-        if dirty[0]:
+        if dirty_pending():
             flush_state()
-            dirty[0] = False
 
     log.info("bye")
     return 0

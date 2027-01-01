@@ -42,7 +42,7 @@ def reset():
     bridge.contact_names.clear()
     bridge.group_names.clear()
     bridge.uuid_by_number.clear()
-    bridge.dirty[0] = False
+    bridge.dirty[0] = 0
 
 
 def ev(envelope, event="receive"):
@@ -150,13 +150,18 @@ ev({"syncMessage": {"sentMessage": {"timestamp": 7500, "message": "hallo",
 c = bridge.state["conversations"].get("+15550000006", {})
 check("6b outbox+echo dedup", len(c.get("history", [])) == 1, str(c.get("history")))
 
-# --- 7) editMessage.dataMessage ------------------------------------------------
+# --- 7) editMessage.dataMessage updates the target, not a new bubble -----------
 reset()
 ev({"sourceNumber": "+15550000001", "sourceName": "C", "timestamp": 8000,
-    "editMessage": {"dataMessage": {"message": "redigiert", "timestamp": 8001}}})
+    "dataMessage": {"message": "original", "timestamp": 8000}})
+ev({"sourceNumber": "+15550000001", "sourceName": "C", "timestamp": 8001,
+    "editMessage": {"targetSentTimestamp": 8000,
+                    "dataMessage": {"message": "redigiert", "timestamp": 8001}}})
 c = bridge.state["conversations"].get("+15550000001", {})
 hist = c.get("history", [])
-check("7 editMessage processed", bool(hist) and hist[-1].get("text") == "redigiert", str(hist))
+check("7 edit updates original", len(hist) == 1 and hist[0].get("text") == "redigiert", str(hist))
+check("7 edit keeps target timestamp", hist[0].get("ts") == 8000, str(hist))
+check("7 edit marked", hist[0].get("edited") is True, str(hist))
 
 # --- 8) Note-to-Self (eigene Nummer) => outgoing, kein Unread ----------------
 reset()
@@ -225,6 +230,122 @@ bridge.load_state()
 merged = bridge.state["conversations"].get("uuid-test", {})
 check("13 duplicate merge unread counted once", merged.get("unread") == 1, repr(merged))
 check("13 duplicate merge history deduplicated", len(merged.get("history", [])) == 1, repr(merged))
+
+# --- 14) Outbox state is persisted before queue truncation ---------------------
+reset()
+outbox_entry = {"id": "+15550000006", "text": "durable", "ts": 12000}
+with open(bridge.OUTBOX_FILE, "w", encoding="utf-8") as f:
+    f.write(json.dumps(outbox_entry) + "\n")
+bridge.drain_outbox()
+with open(bridge.STATE_FILE, encoding="utf-8") as f:
+    saved = json.load(f)
+with open(bridge.OUTBOX_FILE, encoding="utf-8") as f:
+    queued = f.read()
+check("14 outbox state persisted", saved["conversations"][0]["history"][-1]["text"] == "durable", repr(saved))
+check("14 outbox queue drained", queued == "", repr(queued))
+
+# --- 15) A flush failure retains the outbox entry ------------------------------
+reset()
+with open(bridge.OUTBOX_FILE, "w", encoding="utf-8") as f:
+    f.write(json.dumps({"id": "+15550000006", "text": "flush-retry", "ts": 12500}) + "\n")
+original_flush = bridge.flush_state
+def failing_flush():
+    raise RuntimeError("injected flush failure")
+bridge.flush_state = failing_flush
+try:
+    bridge.drain_outbox()
+except RuntimeError:
+    pass
+finally:
+    bridge.flush_state = original_flush
+with open(bridge.OUTBOX_FILE, encoding="utf-8") as f:
+    queued = f.read()
+check("15 flush failure retains queue", "flush-retry" in queued, repr(queued))
+
+# --- 16) A concurrent dirty update is flushed before clearing the generation ---
+reset()
+bridge.touch_conversation("+15550000006", "dm", "+15550000006", "old", 13000, True)
+original_replace = bridge.os.replace
+replace_calls = []
+def replacing(src, dst):
+    replace_calls.append((src, dst))
+    if len(replace_calls) == 1:
+        bridge.touch_conversation("+15550000006", "dm", "+15550000006", "new", 14000, True)
+    original_replace(src, dst)
+bridge.os.replace = replacing
+try:
+    bridge.flush_state()
+finally:
+    bridge.os.replace = original_replace
+with open(bridge.STATE_FILE, encoding="utf-8") as f:
+    saved = json.load(f)
+check("16 concurrent update flushed", saved["conversations"][0]["history"][-1]["text"] == "new", repr(saved))
+check("16 dirty cleared only when stable", bridge.dirty[0] == 0, repr(bridge.dirty))
+check("16 flush retried", len(replace_calls) >= 2, repr(replace_calls))
+
+# --- 17) Out-of-order events preserve the newest preview -----------------------
+reset()
+bridge.touch_conversation("+15550000006", "dm", "+15550000006", "newer", 15000, False)
+bridge.touch_conversation("+15550000006", "dm", "+15550000006", "older", 14000, False)
+c = bridge.state["conversations"].get("+15550000006", {})
+check("17 newest timestamp retained", c.get("timestamp") == 15000, repr(c))
+check("17 newest preview retained", c.get("preview") == "newer", repr(c))
+check("17 history sorted", [h.get("ts") for h in c.get("history", [])] == [14000, 15000], repr(c))
+
+# --- 18) A raw ID cannot overwrite a known contact title -----------------------
+reset()
+bridge.touch_conversation("u-test", "dm", "Test Contact", "in", 16000, False,
+                          number="+15550000006", uuid="u-test")
+bridge.touch_conversation("+15550000006", "dm", "+15550000006", "out", 17000, True,
+                          number="+15550000006", uuid="u-test")
+c = bridge.state["conversations"].get("u-test", {})
+check("18 known title retained", c.get("title") == "Test Contact", repr(c))
+
+# --- 19) Edits work with same and different event timestamps -------------------
+reset()
+ev({"sourceNumber": "+15550000001", "sourceName": "C", "timestamp": 19000,
+    "dataMessage": {"message": "original", "timestamp": 19000}})
+ev({"sourceNumber": "+15550000001", "sourceName": "C", "timestamp": 19001,
+    "editMessage": {"targetSentTimestamp": 19000,
+                    "dataMessage": {"message": "edited-new-ts", "timestamp": 19001}}})
+c = bridge.state["conversations"].get("+15550000001", {})
+hist = c.get("history", [])
+check("19 new-ts edit has no extra bubble", len(hist) == 1 and hist[0].get("text") == "edited-new-ts", str(hist))
+ev({"sourceNumber": "+15550000001", "sourceName": "C", "timestamp": 19002,
+    "editMessage": {"targetSentTimestamp": 19000,
+                    "dataMessage": {"message": "edited-same-ts", "timestamp": 19000}}})
+hist = c.get("history", [])
+check("19 same-ts edit updates text", len(hist) == 1 and hist[0].get("text") == "edited-same-ts", str(hist))
+check("19 edit does not add unread", c.get("unread") == 1, repr(c))
+check("19 edited preview retained", c.get("preview") == "edited-same-ts", repr(c))
+
+# --- 20) Own-number validation accepts only E.164 ------------------------------
+original_own_number = bridge.OWN_NUMBER
+try:
+    for value in ("", bridge.OWN_NUMBER_PLACEHOLDER, "4999000000000", "+49ABC", "+0123456789"):
+        bridge.OWN_NUMBER = value
+        check("20 reject " + repr(value), not bridge.validate_own_number())
+    bridge.OWN_NUMBER = "+15550000005"
+    check("20 accept E.164", bridge.validate_own_number())
+finally:
+    bridge.OWN_NUMBER = original_own_number
+
+# --- 21) Legacy state is normalized to its newest history entry ----------------
+reset()
+legacy_conv = {
+    "id": "+1", "title": "+1", "preview": "older", "timestamp": 1000,
+    "direction": "in", "unread": 1,
+    "history": [{"ts": 2000, "text": "newer", "out": True},
+                {"ts": 1000, "text": "older", "out": False}],
+}
+with open(bridge.STATE_FILE, "w", encoding="utf-8") as f:
+    json.dump({"conversations": [legacy_conv]}, f)
+bridge.load_state()
+c = bridge.state["conversations"].get("+1", {})
+check("21 legacy history sorted", [h.get("ts") for h in c.get("history", [])] == [1000, 2000], repr(c))
+check("21 legacy timestamp repaired", c.get("timestamp") == 2000, repr(c))
+check("21 legacy preview repaired", c.get("preview") == "newer", repr(c))
+check("21 legacy direction repaired", c.get("direction") == "out", repr(c))
 
 print()
 print("ERGEBNIS:", "ALLE GRÜN" if not FAIL else f"{len(FAIL)} FEHLER: {FAIL}")
