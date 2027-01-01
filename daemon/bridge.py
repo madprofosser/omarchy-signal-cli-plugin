@@ -67,7 +67,7 @@ READ_FILE = os.path.join(SIGNAL_DIR, "read.jsonl")
 OWN_NUMBER = os.environ.get("SIGNAL_OWN_NUMBER", "")
 OWN_NUMBER_PLACEHOLDER = "+49XXXXXXXXXX"
 
-NOTIFICATION_EXEC = ["omarchy-shell", "shell", "summon", "omarchy.signal"]
+NOTIFICATION_EXEC = ["omarchy-shell", "shell", "summon", "signal-cli"]
 NOTIFICATION_GLYPH = "\U000F074E"  # MDI "chat" glyph via Nerd Font
 
 log = logging.getLogger("signal-bridge")
